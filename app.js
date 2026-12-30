@@ -1527,8 +1527,11 @@
             <input id="sync-db-url" class="form-input mono" value="${esc(st.databaseURL || '')}" placeholder="https://your-project-default-rtdb.firebaseio.com" />
           </div>
           <div class="form-field">
-            <label class="form-label" for="sync-room-id">Room ID</label>
-            <input id="sync-room-id" class="form-input mono" value="${esc(st.roomId)}" placeholder="bellum-gloriosum" />
+            <label class="form-label" for="sync-room-id">Room ID (Private)</label>
+            <div class="flex-row" style="gap:4px;">
+              <input id="sync-room-id" class="form-input mono" value="${esc(st.roomId)}" placeholder="bellum-xxxx-xxxx-xxxx" />
+              <button type="button" class="btn btn-xs" id="sync-gen-room" title="Generate private unguessable Room ID">Rand</button>
+            </div>
           </div>
           <div class="form-field">
             <label class="form-label" for="sync-gm-key">GM Passphrase (Secret)</label>
@@ -1569,8 +1572,26 @@
         </div>
       `;
 
+      const randomToken = (len) => {
+        const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+        let out = '';
+        if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+          const buf = new Uint32Array(len);
+          window.crypto.getRandomValues(buf);
+          for (let i = 0; i < len; i++) out += chars[buf[i] % chars.length];
+        } else {
+          for (let i = 0; i < len; i++) out += chars[Math.floor(Math.random() * chars.length)];
+        }
+        return out;
+      };
+
+      body.querySelector('#sync-gen-room').addEventListener('click', () => {
+        const tok = randomToken(12);
+        body.querySelector('#sync-room-id').value = `bellum-${tok.slice(0, 4)}-${tok.slice(4, 8)}-${tok.slice(8, 12)}`;
+      });
+
       body.querySelector('#sync-gen-key').addEventListener('click', () => {
-        body.querySelector('#sync-gm-key').value = Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6);
+        body.querySelector('#sync-gm-key').value = randomToken(16);
       });
 
       body.querySelectorAll('[data-copy-link]').forEach(btn => {

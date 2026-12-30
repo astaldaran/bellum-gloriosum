@@ -20,7 +20,44 @@ Estimated one-time setup: **~10–15 minutes**.
    ```
 
 ## 3. Paste Database Rules
-Open the **Rules** tab inside Realtime Database and replace the contents with:
+Open the **Rules** tab inside Realtime Database.
+
+### Recommended: Locked Single-Room Rules (Public-Repo Safe)
+Generate a private unguessable Room ID inside the app's **Live Sync** modal using the **`Rand`** button (for example `bellum-k9x4-7m2q-p8v1`), then replace `<YOUR-RANDOM-ROOM-ID>` below with that exact ID. Nobody else can list rooms, read/write your campaign, or create extra rooms on your free Firebase quota:
+
+```json
+{
+  "rules": {
+    "rooms": {
+      "<YOUR-RANDOM-ROOM-ID>": {
+        ".read": true,
+        ".write": true,
+        "slices": {
+          "$sliceKey": {
+            ".validate": "newData.hasChildren() || !newData.exists()"
+          }
+        },
+        "liveResolution": {
+          ".validate": "newData.hasChildren(['json', 'clientId', 'seq']) || !newData.exists()"
+        },
+        "presence": {
+          "$clientId": {
+            ".validate": "newData.hasChildren(['role', 'label', 'onlineAt']) || !newData.exists()"
+          }
+        },
+        "meta": {
+          "gmKeyHash": {
+            ".validate": "newData.isString()"
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+### Optional: Multi-Room Rules
+If you run multiple campaigns on the same Firebase project, you can use `"$roomId"` instead of a fixed ID. Because `rooms` itself has no `.read` rule, strangers still cannot list what rooms exist:
 
 ```json
 {
@@ -61,36 +98,43 @@ Click **Publish**.
 
 You have two options:
 
-- **Option A — Bake defaults into `firebase-config.js` (Recommended for Discord sharing):**
-  Edit `firebase-config.js` before pushing to GitHub Pages / Netlify:
+- **Option A — Configure in-app (Recommended for Public Repos / GitHub Pages):**
+  Keep `firebase-config.js` blank in your repository so random visitors opening your public URL land in isolated **Solo (Local)** mode and never see your database URL or Room ID.
+  1. Open your deployed site and click **`Solo (Local)`** in the top bar.
+  2. Paste your **Firebase Realtime Database URL**.
+  3. Click **`Rand`** next to **Room ID (Private)** to generate an unguessable room ID (matching the ID in your locked Firebase Rules above).
+  4. Click **`Gen`** next to **GM Passphrase (Secret)** to generate a strong passphrase.
+  5. Click **`Connect to Firebase & Sync`**. The generated **Player Link** includes `?room=...&db=...&role=player` automatically.
+
+- **Option B — Bake defaults into `firebase-config.js` (Private Repo / Self-Hosted Only):**
+  > **Warning:** **Never** commit your `databaseURL`, private `defaultRoom`, or `gmKey` to a **public** repository — anyone browsing GitHub would see them and could connect to your room.
+
+  Only if your repo is private or self-hosted privately:
   ```js
   window.BELLUM_FIREBASE_CONFIG = {
     databaseURL: 'https://bellum-gloriosum-default-rtdb.firebaseio.com',
-    defaultRoom: 'bellum-gloriosum',
+    defaultRoom: 'bellum-xxxx-xxxx-xxxx',
     gmKey: 'pick-a-secret-passphrase'
   };
   ```
-  When baked in, players can open your clean site URL (or `?role=player` link) with no `?db=` parameter required.
-
-- **Option B — Configure in-app (no file edits):**
-  Click **`Solo (Local)`** in the top bar → paste your **Firebase Realtime Database URL**, choose a **Room ID**, generate a **GM Passphrase**, and click **`Connect to Firebase & Sync`**. The generated **Player Link** includes `?db=...` automatically.
 
 ## 5. Host the App for Free
 
 ### GitHub Pages
-1. Push this repository (`bellum-gloriosum-v2`) to GitHub.
+1. Push this repository (`bellum-gloriosum`) to GitHub.
 2. Open the repo's **Settings → Pages**.
 3. Under **Build and deployment**, select **Deploy from a branch**, pick **`main`** and **`/ (root)`**, and click **Save**.
 4. Wait ~1 minute — your app is live at `https://<your-username>.github.io/<repo-name>/`.
 
 ### Netlify Drop (Alternative)
 1. Visit [app.netlify.com/drop](https://app.netlify.com/drop).
-2. Drag and drop the `bellum-gloriosum-v2/` folder.
+2. Drag and drop the app folder.
 
 ## 6. Share Links on Game Night
 Open the **`Live`** status button in the top bar:
-- **Player Link (`?role=player`):** Post this in Discord — players are locked to **Player View** and automatically receive live updates and the **Live Phase Resolution** spectator panel.
-- **GM Link (`?gm=...`):** Bookmark privately — gives full GM authority while preserving the **GM / Player preview toggle** so you can check what players see anytime.
+- **Player Link (`?room=...&db=...&role=player`):** Post this privately in Discord — players are locked to **Player View** and automatically receive live updates and the **Live Phase Resolution** spectator panel.
+- **GM Link (`?room=...&db=...&gm=...`):** Bookmark privately — gives full GM authority while preserving the **GM / Player preview toggle** so you can check what players see anytime.
+- **Rotating / Revoking a Leaked Link:** Click **Export JSON** to back up your campaign → click **`Rand`** to generate a new private Room ID → click **`Connect to Firebase & Sync`** and **Import JSON** into the new room → update the room ID in your locked Firebase Rules (and optionally delete the old room in Firebase Console) → share the new Player Link in Discord.
 - **Reset/Backup:** Use **Export JSON** regularly from GM Mode to keep local backups of your campaign.
 
 ## Troubleshooting

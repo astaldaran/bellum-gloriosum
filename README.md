@@ -33,7 +33,7 @@ Real-time multiplayer edition of the *Genesys: Embers of the Imperium* strategic
 - `index.html` — Layout, top banner sync controls, and `#live-res-drawer` container.
 - `styles.css` — Dark space-navy theme plus v2.0 multiplayer and spectator drawer styles.
 - `data.js` — Sectors, regions, factions, base64 logos, talents, abilities, rules, dice math, and initial initiative state.
-- `firebase-config.js` — Optional default Firebase Realtime Database URL, Room ID, and GM passphrase.
+- `firebase-config.js` — Optional default Firebase Realtime Database config (leave blank on public repos; configure in-app with a private random Room ID).
 - `sync.js` — `window.BELLUM_SYNC` real-time engine (Firebase + Local Multi-Tab Test + Solo fallback).
 - `app.js` — Campaign dashboard controller, Initiative tracker, Phase Resolution wizard, and Live Spectator integration.
 - `FIREBASE_SETUP.md` — Step-by-step free Firebase + GitHub Pages / Netlify deployment guide.
