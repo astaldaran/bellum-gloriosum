@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Strategic Dashboard — Bellum Gloriosum | Genesys: Embers of the Imperium</title>
+  <meta name="description" content="Interactive 16:9 strategic campaign dashboard for Genesys: Embers of the Imperium (Bellum Gloriosum) featuring a 5x5 flat-top hex sector map, Genesys mass combat dice pools, fleet transit queue, and PC location tracker." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpolygon points='16,2 29,9.5 29,22.5 16,30 3,22.5 3,9.5' fill='%23090E1A' stroke='%23E8C77B' stroke-width='2.5'/%3E%3Cpolygon points='16,8 19,13 24,16 19,19 16,24 13,19 8,16 13,13' fill='%23E8C77B'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- TOP TITLE BANNER -->
+    <header class="top-banner" id="top-banner">
+      <div class="banner-left-controls">
+        <div class="mode-switch" role="group" aria-label="Control Mode">
+          <button type="button" class="mode-btn" id="btn-mode-player" data-mode="player">Player</button>
+          <button type="button" class="mode-btn active" id="btn-mode-gm" data-mode="gm">GM Mode</button>
+        </div>
+        <button type="button" class="btn btn-sm btn-gold gm-only-btn" id="btn-advance-session" title="Advance to the next session and reset regional ability counters">Advance to Next Session</button>
+        <button type="button" class="btn btn-sm" id="btn-timeline-view" title="View saved maps &amp; changes across phases/sessions">Timeline</button>
+        <button type="button" class="btn btn-sm btn-cyan" id="btn-open-dice-roller" title="Open Genesys 6-Die Roller &amp; Roll History">Dice Roller</button>
+        <button type="button" class="btn btn-sm" id="btn-export-logs" title="Export a unified chronicle of logs, crisis points, and dice rolls by session">Export Logs</button>
+        <button type="button" class="btn btn-sm gm-only-btn" id="btn-export-json" title="Download campaign state as JSON">Export JSON</button>
+        <button type="button" class="btn btn-sm gm-only-btn" id="btn-import-json" title="Paste or upload full JSON data">Import JSON</button>
+        <button type="button" class="btn btn-sm btn-danger gm-only-btn" id="btn-reset-state" title="Review changes and revert back to the start of the current session">Reset Session</button>
+      </div>
+
+      <div class="banner-title-block">
+        <h1 class="banner-title" id="banner-title">STRATEGIC DASHBOARD</h1>
+        <div class="banner-subtitle" id="banner-subtitle">Bellum Gloriosum</div>
+      </div>
+
+      <section class="day-tracker" aria-label="Global Day Tracker">
+        <div class="day-tracker-top">
+          <div class="day-readout">
+            <span class="day-label">Session</span>
+            <button type="button" class="session-num-btn" id="btn-edit-session" title="Click to edit session number">39</button>
+            <span class="day-label" style="margin-left:4px;">Day</span>
+            <button type="button" class="day-value-btn" id="btn-edit-day" title="Click to set Current Day manually">150</button>
+          </div>
+          <span class="day-phase-text" id="day-phase-text">Phase 1 · 1/20</span>
+        </div>
+        <div class="phase-bar-track" title="20-Day Mass Combat Phase Progress">
+          <div class="phase-bar-fill" id="phase-bar-fill" style="width: 5%;"></div>
+        </div>
+        <div class="day-actions gm-only-btn">
+          <button type="button" class="btn btn-xs btn-cyan" id="btn-day-plus-1">+1 Day</button>
+          <button type="button" class="btn btn-xs btn-gold" id="btn-day-plus-5">+5 Days</button>
+          <button type="button" class="btn btn-xs" id="btn-reset-phase" title="Reset 20-day mass combat phase counter">Reset Phase</button>
+          <button type="button" class="btn btn-sm btn-resolve-prominent" id="btn-resolve-phase" title="Launch End-of-Phase Mass Combat &amp; Conquest Walkthrough">⚔ Resolve Phase</button>
+        </div>
+      </section>
+    </header>
+
+    <!-- MAIN 16:9 WORKSPACE -->
+    <main class="dashboard-grid">
+      <!-- LEFT COLUMN (~58%): CRISIS + OVERVIEW + (RULES + 5x5 HEX MAP), ACTIVE TRANSIT QUEUE -->
+      <div class="left-stack" id="left-stack">
+        <!-- Bold Crisis Point Panel (auto-appears when any Crisis Point is active) -->
+        <section class="panel crisis-panel hidden" id="crisis-panel" aria-label="Active Crisis Points"></section>
+
+        <!-- Force Overview Panel (above map) -->
+        <section class="panel" id="overview-panel" aria-label="Forces Overview">
+          <div class="panel-header">
+            <h2 class="panel-title">Overview</h2>
+            <span class="muted mono" style="font-size:9.5px;">Hover force: solid = controlled · dashed = fleet only</span>
+          </div>
+          <div class="story-points-bar" id="story-points-bar"></div>
+          <div class="initiative-turn-bar" id="initiative-turn-bar" aria-label="Active Initiative Turn"></div>
+          <div class="overview-grid" id="overview-grid"></div>
+        </section>
+
+        <section class="left-column sidebar-collapsed" id="left-column">
+          <!-- Collapsible Rules Reference Sidebar -->
+          <aside class="panel ref-sidebar" id="ref-sidebar" aria-label="Rules Reference">
+            <div class="panel-header">
+              <h2 class="panel-title panel-title-text">Rules</h2>
+              <button type="button" class="btn btn-xs" id="btn-toggle-sidebar" title="Expand or collapse Rules sidebar">▶</button>
+            </div>
+            <div class="sidebar-body" id="sidebar-body"></div>
+          </aside>
+
+          <!-- Interactive 5x5 Hex Grid -->
+          <section class="panel map-panel" aria-label="Galactic Regions Hex Map">
+            <div class="map-toolbar">
+              <div class="flex-row wrap">
+                <strong style="font-family:var(--font-display);letter-spacing:0.1em;color:var(--gold-2);font-size:11px;">SECTOR MAP (A1–E5)</strong>
+                <span class="map-hint" id="map-hint">Click hex to edit control · Drag fleets, PCs, or Party onto hexes</span>
+              </div>
+              <div class="flex-row wrap" style="gap:6px;">
+                <span class="speed-pill" style="color:#67E8F9;border-color:rgba(34,211,238,0.45);">α B3 · C2 · C4 · E1</span>
+                <span class="speed-pill" style="color:#FCD34D;border-color:rgba(245,158,11,0.45);">β A2 · D4 · E3</span>
+                <div class="map-zoom-controls" role="group" aria-label="Map zoom controls">
+                  <button type="button" class="btn btn-xs" id="btn-map-zoom-out" title="Zoom out map">−</button>
+                  <button type="button" class="btn btn-xs map-zoom-readout" id="btn-map-zoom-reset" title="Reset zoom to fit the whole map">Fit</button>
+                  <button type="button" class="btn btn-xs" id="btn-map-zoom-in" title="Zoom in map">+</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Planet / Faction Search Bar -->
+            <div class="map-search-bar" id="map-search-bar">
+              <div class="map-search-input-wrap">
+                <span class="map-search-icon" aria-hidden="true">⌕</span>
+                <input type="text" id="map-search-input" class="form-input map-search-input" placeholder="Search planet or faction (e.g., Jord, Tallin, Hacan, Sol, Arborec)..." aria-label="Search sectors by planet or faction name" />
+                <button type="button" class="btn btn-xs map-search-clear hidden" id="btn-map-search-clear" title="Clear search">✕</button>
+              </div>
+              <div class="map-search-results hidden" id="map-search-results" aria-live="polite"></div>
+            </div>
+
+            <div class="hex-stage" id="hex-stage">
+              <svg id="hex-map-svg" class="hex-svg" viewBox="0 0 646 945" role="img" aria-label="5 by 5 flat-top hex map of galactic sectors A1 through E5"></svg>
+            </div>
+
+            <!-- PC & Nemesis Location Tracker Bar -->
+            <div class="pc-roster" id="pc-roster" aria-label="Player Character and Nemesis Locations">
+              <div class="roster-row">
+                <div class="flex-row wrap" style="gap:6px;min-width:0;">
+                  <span class="roster-row-label">PCs</span>
+                  <div class="pc-roster-list" id="pc-roster-list"></div>
+                </div>
+                <div class="flex-row wrap" style="gap:4px;">
+                  <div class="pc-chip pc-party-chip" id="btn-move-party" draggable="true" role="button" tabindex="0" title="Click to move entire party or drag onto any hex">
+                    <span class="pc-dot party-dot">★</span>
+                    <span>Move Entire Party</span>
+                  </div>
+                  <button type="button" class="btn btn-xs btn-cyan" id="btn-manage-pcs" title="Edit PC Leadership ranks, Mass Combat talents, and abilities (GM &amp; Players)">Talents / PCs</button>
+                  <button type="button" class="btn btn-xs btn-gold gm-only-btn" id="btn-add-pc" title="Add a new Player Character">+ PC</button>
+                  <button type="button" class="btn btn-xs" id="btn-travel-log" title="View logged party &amp; fleet travel events">Log (<span id="travel-log-count">0</span>)</button>
+                </div>
+              </div>
+              <div class="roster-row nemesis-roster-row" id="nemesis-roster-row">
+                <div class="flex-row wrap" style="gap:6px;min-width:0;">
+                  <span class="roster-row-label nemesis">Nemeses</span>
+                  <div class="pc-roster-list" id="nemesis-roster-list"></div>
+                </div>
+                <div class="flex-row wrap gm-only-btn" style="gap:4px;">
+                  <button type="button" class="btn btn-xs btn-danger" id="btn-add-nemesis" title="Create a new enemy Nemesis">+ Nemesis</button>
+                  <button type="button" class="btn btn-xs" id="btn-manage-abilities" title="Manage dynamic Character &amp; Nemesis Ability Registry">Abilities</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <!-- Active Transit Queue (moved beneath Map & Rules) -->
+        <section class="panel" id="transit-panel" aria-label="Active Transit Queue">
+          <div class="panel-header">
+            <h2 class="panel-title">Active Transit Queue</h2>
+            <span class="muted mono" style="font-size:10px;" id="transit-count-label">0 In Transit</span>
+          </div>
+          <div class="transit-list" id="transit-list"></div>
+        </section>
+
+      </div>
+
+      <!-- RIGHT COLUMN (~42%): AUTO COLLAPSE + 4 COLLAPSIBLE PANELS -->
+      <section class="right-column" id="right-column">
+        <div class="auto-collapse-bar">
+          <button type="button" class="auto-collapse-btn active" id="btn-auto-collapse" aria-pressed="true" title="When ON, only one right-side panel stays open at a time">
+            <span class="auto-collapse-dot"></span>
+            <span id="auto-collapse-label">Auto Collapse: ON</span>
+          </button>
+        </div>
+
+        <!-- Stylized Double-Lined Glowing Cyan/Slate Divider -->
+        <div class="session-divider">
+          <div class="session-pill">
+            <span>Active Fleets</span>
+          </div>
+        </div>
+
+        <!-- 1. Initiative Order (collapsed by default; Active Turn Bar stays pinned in Overview) -->
+        <section class="panel panel-collapsed" id="initiative-panel" aria-label="Initiative Order">
+          <div class="panel-header panel-header-toggle" id="initiative-panel-header" style="flex-wrap:wrap;gap:6px;" title="Click to expand or collapse Initiative Order">
+            <div class="flex-row wrap" style="gap:6px;">
+              <button type="button" class="btn btn-xs" id="btn-toggle-initiative" aria-expanded="false" aria-controls="initiative-body" title="Expand or collapse panel">▶</button>
+              <h2 class="panel-title">Initiative <span class="muted mono" style="font-size:10px;font-weight:500;" id="initiative-header-meta">(R1/2)</span></h2>
+            </div>
+            <div class="flex-row wrap panel-header-controls gm-only-btn" style="gap:4px;">
+              <button type="button" class="btn btn-xs" id="btn-init-auto-days" title="When ON, completing Round 1 automatically advances the Day Tracker by +10 days">Auto +10d: OFF</button>
+              <button type="button" class="btn btn-xs" id="btn-init-reset-round" title="Reset initiative back to Round 1, Slot 1 (keeps your drag order)">Reset R1</button>
+            </div>
+          </div>
+          <div class="initiative-body" id="initiative-body"></div>
+        </section>
+
+        <!-- 2. Active Fleets (expanded by default) -->
+        <section class="panel" id="active-fleets-panel" aria-label="Active Fleets">
+          <div class="panel-header panel-header-toggle" id="active-fleets-panel-header" title="Click to expand or collapse Active Fleets">
+            <div class="flex-row wrap" style="gap:6px;">
+              <button type="button" class="btn btn-xs" id="btn-toggle-active-fleets" aria-expanded="true" aria-controls="forces-grid" title="Expand or collapse panel">▼</button>
+              <h2 class="panel-title">Active Fleets</h2>
+              <div class="filter-seg panel-header-controls" id="active-fleets-filter" role="group" aria-label="Filter Active Fleets regions">
+                <button type="button" class="filter-seg-btn" data-af-filter="all" title="Show all regions, including uncontested and empty regions">All</button>
+                <button type="button" class="filter-seg-btn active" data-af-filter="contested" title="Show only contested regions (2+ forces present)">Contested</button>
+              </div>
+            </div>
+            <div class="flex-row panel-header-controls">
+              <button type="button" class="btn btn-xs" id="btn-combine-any">Combine Fleets</button>
+              <button type="button" class="btn btn-xs btn-gold gm-only-btn" id="btn-add-fleet">+ Add Fleet</button>
+            </div>
+          </div>
+          <div class="forces-grid" id="forces-grid"></div>
+        </section>
+
+        <!-- 3. Inactive Fleets (collapsed by default) -->
+        <section class="panel panel-collapsed" id="inactive-panel" aria-label="Inactive Fleets">
+          <div class="panel-header panel-header-toggle" id="inactive-panel-header" style="flex-wrap:wrap;gap:6px;" title="Click to expand or collapse Inactive Fleets">
+            <div class="flex-row wrap" style="gap:6px;">
+              <button type="button" class="btn btn-xs" id="btn-toggle-inactive" aria-expanded="false" aria-controls="inactive-grid" title="Expand or collapse panel">▶</button>
+              <h2 class="panel-title">Inactive Fleets <span class="muted mono" style="font-size:10px;font-weight:500;" id="inactive-count-label">(20)</span></h2>
+              <div class="filter-seg panel-header-controls" id="inactive-bonus-filter" role="group" aria-label="Filter inactive fleets by bonus type">
+                <button type="button" class="filter-seg-btn" data-inact-bonus="fleet" title="Show only region Fleet Bonus fleets">Fleet</button>
+                <button type="button" class="filter-seg-btn active" data-inact-bonus="other" title="Show only non-bonus / Negotiation fleets">Other</button>
+              </div>
+              <div class="filter-seg panel-header-controls" id="inactive-faction-filter" role="group" aria-label="Filter inactive fleet bonuses by faction">
+                <button type="button" class="filter-seg-btn" data-inact-faction="all">All</button>
+                <button type="button" class="filter-seg-btn active" data-inact-faction="allied">Allies</button>
+                <button type="button" class="filter-seg-btn" data-inact-faction="mahact">Mahact</button>
+              </div>
+            </div>
+            <div class="flex-row panel-header-controls">
+              <input type="text" id="inactive-filter-input" class="form-input" placeholder="Filter fleets..." style="width:110px;padding:3px 7px;font-size:10.5px;" aria-label="Filter inactive fleets" />
+              <button type="button" class="btn btn-xs gm-only-btn" id="btn-hidden-fleets" title="View and restore hidden inactive fleets">Hidden (<span id="hidden-count-label">0</span>)</button>
+              <button type="button" class="btn btn-xs btn-gold gm-only-btn" id="btn-add-inactive-fleet" title="Create a new inactive fleet">+ New</button>
+            </div>
+          </div>
+          <div class="inactive-grid" id="inactive-grid"></div>
+        </section>
+
+        <!-- 4. Regional Abilities (collapsed by default; relocates under Active Transit Queue when 3+ panels open including this) -->
+        <section class="panel panel-collapsed" id="abilities-panel" aria-label="Regional Abilities">
+          <div class="panel-header panel-header-toggle" id="abilities-panel-header" style="flex-wrap:wrap;gap:6px;" title="Click to expand or collapse Regional Abilities">
+            <div class="flex-row wrap" style="gap:8px;">
+              <button type="button" class="btn btn-xs" id="btn-toggle-abilities" aria-expanded="false" aria-controls="abilities-grid" title="Expand or collapse panel">▶</button>
+              <h2 class="panel-title">Regional Abilities</h2>
+              <div class="filter-seg panel-header-controls" id="abilities-faction-filter" role="group" aria-label="Filter abilities by faction">
+                <button type="button" class="filter-seg-btn" data-ab-faction="all">All</button>
+                <button type="button" class="filter-seg-btn active" data-ab-faction="allied">Allies</button>
+                <button type="button" class="filter-seg-btn" data-ab-faction="mahact">Mahact</button>
+              </div>
+              <div class="filter-seg panel-header-controls" id="abilities-status-filter" role="group" aria-label="Filter abilities by unlock status">
+                <button type="button" class="filter-seg-btn active" data-ab-status="both">Both</button>
+                <button type="button" class="filter-seg-btn" data-ab-status="unlocked">Unlocked</button>
+                <button type="button" class="filter-seg-btn" data-ab-status="locked">Locked</button>
+              </div>
+            </div>
+            <span class="muted mono panel-header-meta" style="font-size:10px;" id="abilities-session-label">Session 39 · Resets on Next Session</span>
+          </div>
+          <div class="abilities-grid" id="abilities-grid"></div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <!-- UNIVERSAL MODAL -->
+  <div class="modal-backdrop hidden" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-box" id="modal-box">
+      <div class="modal-header">
+        <h3 class="modal-title" id="modal-title">Modal</h3>
+        <button type="button" class="btn btn-xs" id="modal-close-btn" aria-label="Close modal">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-footer" id="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Hidden file input for JSON import -->
+  <input type="file" id="json-file-input" accept=".json,application/json" style="display:none;" />
+
+  <!-- Toast notifications -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
