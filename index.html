@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Strategic Dashboard — Bellum Gloriosum | Genesys: Embers of the Imperium</title>
-  <meta name="description" content="Interactive 16:9 strategic campaign dashboard for Genesys: Embers of the Imperium (Bellum Gloriosum) featuring a 5x5 flat-top hex sector map, Genesys mass combat dice pools, fleet transit queue, and PC location tracker." />
+  <title>Strategic Dashboard v2.0 — Bellum Gloriosum | Genesys: Embers of the Imperium</title>
+  <meta name="description" content="Interactive 16:9 multiplayer strategic campaign dashboard for Genesys: Embers of the Imperium (Bellum Gloriosum) featuring live Firebase sync, Live Phase Resolution spectator, 5x5 flat-top hex sector map, Genesys mass combat dice pools, fleet transit queue, and Initiative tracker." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpolygon points='16,2 29,9.5 29,22.5 16,30 3,22.5 3,9.5' fill='%23090E1A' stroke='%23E8C77B' stroke-width='2.5'/%3E%3Cpolygon points='16,8 19,13 24,16 19,19 16,24 13,19 8,16 13,13' fill='%23E8C77B'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -13,10 +13,16 @@
     <!-- TOP TITLE BANNER -->
     <header class="top-banner" id="top-banner">
       <div class="banner-left-controls">
-        <div class="mode-switch" role="group" aria-label="Control Mode">
+        <div class="mode-switch" id="mode-switch" role="group" aria-label="Control Mode">
           <button type="button" class="mode-btn" id="btn-mode-player" data-mode="player">Player</button>
           <button type="button" class="mode-btn active" id="btn-mode-gm" data-mode="gm">GM Mode</button>
         </div>
+        <span class="player-locked-pill hidden" id="player-locked-pill">PLAYER VIEW</span>
+        <span class="gm-preview-pill hidden" id="gm-preview-pill" title="You are a GM previewing what Players see">Previewing Player View</span>
+        <button type="button" class="btn btn-sm live-sync-btn" id="btn-live-sync" title="Configure live multiplayer sync &amp; copy Player/GM links">
+          <span class="sync-dot offline" id="sync-dot"></span>
+          <span id="sync-status-label">Solo (Local)</span>
+        </button>
         <button type="button" class="btn btn-sm btn-gold gm-only-btn" id="btn-advance-session" title="Advance to the next session and reset regional ability counters">Advance to Next Session</button>
         <button type="button" class="btn btn-sm" id="btn-timeline-view" title="View saved maps &amp; changes across phases/sessions">Timeline</button>
         <button type="button" class="btn btn-sm btn-cyan" id="btn-open-dice-roller" title="Open Genesys 6-Die Roller &amp; Roll History">Dice Roller</button>
@@ -255,6 +261,9 @@
     </main>
   </div>
 
+  <!-- LIVE PHASE RESOLUTION SPECTATOR DRAWER (Non-blocking Player View) -->
+  <aside class="live-res-drawer hidden" id="live-res-drawer" aria-label="Live Phase Resolution Spectator"></aside>
+
   <!-- UNIVERSAL MODAL -->
   <div class="modal-backdrop hidden" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="modal-box" id="modal-box">
@@ -273,7 +282,11 @@
   <!-- Toast notifications -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
+  <script src="firebase-config.js"></script>
   <script src="data.js"></script>
+  <script src="sync.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

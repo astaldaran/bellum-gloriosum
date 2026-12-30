@@ -34,6 +34,13 @@
   let dragPayload = null; // { type: 'fleet' | 'pc' | 'party', id: string }
   let initDragCharId = null;
   let logActorFilter = 'all';
+  // v2.0 Multiplayer & Live Phase Resolution Spectator state
+  let sessionRole = 'gm'; // 'gm' | 'player' (authenticated link role, distinct from local preview toggle)
+  let isApplyingRemote = false;
+  let remoteLiveResolution = null;
+  let liveResMinimized = false;
+  let liveResFollowMap = true;
+  let liveResPopoutWin = null;
 
   function clone(obj) {
     return JSON.parse(JSON.stringify(obj));
@@ -322,6 +329,9 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (e) {
       console.warn('Could not save state:', e);
+    }
+    if (!isApplyingRemote && typeof window !== 'undefined' && window.BELLUM_SYNC) {
+      window.BELLUM_SYNC.syncDirtySlices(state, sessionRole);
     }
   }
 
@@ -1098,13 +1108,552 @@
     return state.transits.find(t => t.fleetId === fleetId) || null;
   }
 
+  function hasGmAuthority() {
+    return sessionRole === 'gm';
+  }
+
   function isGM() {
-    return state.meta.mode === 'gm';
+    return sessionRole === 'gm' && state.meta.mode === 'gm';
   }
 
   function canControlFleet(fleet) {
     if (isGM()) return true;
     return fleet && fleet.faction === 'allied';
+  }
+
+  // ===== V2.0 MULTIPLAYER SYNC & LIVE PHASE RESOLUTION SPECTATOR =====
+  function updateSyncBannerUI(statusOverride = null) {
+    const st = statusOverride || (window.BELLUM_SYNC ? window.BELLUM_SYNC.getStatus() : { connected: false, transport: 'none', presence: [] });
+    const dot = el('sync-dot');
+    const lbl = el('sync-status-label');
+    const modeSwitch = el('mode-switch');
+    const lockedPill = el('player-locked-pill');
+    const previewPill = el('gm-preview-pill');
+
+    if (dot) {
+      dot.classList.remove('offline', 'online', 'localtest');
+      if (st.transport === 'firebase' && st.connected) dot.classList.add('online');
+      else if (st.transport === 'localtest' && st.connected) dot.classList.add('localtest');
+      else dot.classList.add('offline');
+    }
+    if (lbl) {
+      const count = Array.isArray(st.presence) ? st.presence.length : 0;
+      if (st.transport === 'firebase' && st.connected) lbl.textContent = `Live · ${count || 1}`;
+      else if (st.transport === 'firebase') lbl.textContent = 'Connecting...';
+      else if (st.transport === 'localtest' && st.connected) lbl.textContent = `Local Test · ${count || 1}`;
+      else lbl.textContent = 'Solo (Local)';
+    }
+    if (modeSwitch) modeSwitch.classList.toggle('hidden', !hasGmAuthority());
+    if (lockedPill) lockedPill.classList.toggle('hidden', hasGmAuthority());
+    if (previewPill) previewPill.classList.toggle('hidden', !(hasGmAuthority() && !isGM()));
+  }
+
+  function applyRemoteSlices(slices) {
+    if (!slices || typeof slices !== 'object') return;
+    isApplyingRemote = true;
+    try {
+      const localMode = sessionRole === 'player' ? 'player' : (state.meta?.mode || 'gm');
+      if (slices.core && typeof slices.core === 'object') {
+        const c = slices.core;
+        if (c.meta && typeof c.meta === 'object') state.meta = { ...state.meta, ...c.meta, mode: localMode };
+        if (c.travelRules) state.travelRules = clone(c.travelRules);
+        if (Array.isArray(c.campaignRules)) state.campaignRules = clone(c.campaignRules);
+        if (Array.isArray(c.regions)) state.regions = clone(c.regions);
+        if (Array.isArray(c.sectors)) state.sectors = clone(c.sectors);
+        if (Array.isArray(c.nemeses)) state.nemeses = clone(c.nemeses);
+        if (c.initiative && typeof c.initiative === 'object') state.initiative = clone(c.initiative);
+        if (Array.isArray(c.characterAbilities)) state.characterAbilities = clone(c.characterAbilities);
+        if (c.talentUses && typeof c.talentUses === 'object') state.talentUses = clone(c.talentUses);
+        if (c.regionCombatMods && typeof c.regionCombatMods === 'object') state.regionCombatMods = clone(c.regionCombatMods);
+        if (c.abilityUses && typeof c.abilityUses === 'object') state.abilityUses = clone(c.abilityUses);
+        if (c.vuilraithForceNames && typeof c.vuilraithForceNames === 'object') state.vuilraithForceNames = clone(c.vuilraithForceNames);
+        if (Array.isArray(c.neuroglaiveTokens)) state.neuroglaiveTokens = clone(c.neuroglaiveTokens);
+        if (Array.isArray(c.crisisPoints)) state.crisisPoints = clone(c.crisisPoints);
+        if (c.vuilraithMaxAmalgamation != null) state.vuilraithMaxAmalgamation = Math.max(1, Math.min(5, Number(c.vuilraithMaxAmalgamation) || 5));
+        if (c.generatedWormholes) state.generatedWormholes = clone(c.generatedWormholes);
+        if (c.pendingPhase !== undefined) state.pendingPhase = c.pendingPhase;
+        if (Array.isArray(c.sessionSnapshots)) state.sessionSnapshots = clone(c.sessionSnapshots);
+      }
+      if (Array.isArray(slices.storyPoints)) {
+        state.storyPoints = clone(slices.storyPoints);
+      }
+      if (slices.pcsMap && typeof slices.pcsMap === 'object') {
+        const current = Array.isArray(state.pcs) ? [...state.pcs] : [];
+        Object.entries(slices.pcsMap).forEach(([id, obj]) => {
+          if (!obj || !obj.id) return;
+          const idx = current.findIndex(p => p.id === id || p.id === obj.id);
+          if (idx >= 0) current[idx] = clone(obj);
+          else current.push(clone(obj));
+        });
+        state.pcs = current;
+      }
+      if (Array.isArray(slices.pcsOrder) && slices.pcsOrder.length) {
+        const byId = Object.fromEntries((state.pcs || []).map(p => [p.id, p]));
+        const ordered = [];
+        slices.pcsOrder.forEach(id => {
+          if (byId[id]) ordered.push(byId[id]);
+        });
+        state.pcs = ordered;
+      }
+      if (slices.fleets && typeof slices.fleets === 'object') {
+        if (Array.isArray(slices.fleets.fleets)) state.fleets = clone(slices.fleets.fleets);
+        if (Array.isArray(slices.fleets.transits)) state.transits = clone(slices.fleets.transits);
+      }
+      if (slices.logs && typeof slices.logs === 'object') {
+        if (Array.isArray(slices.logs.travelLog)) state.travelLog = clone(slices.logs.travelLog);
+        if (Array.isArray(slices.logs.rollHistory)) state.rollHistory = clone(slices.logs.rollHistory);
+      }
+      state.meta.mode = localMode;
+      ensureCharacterData();
+      ensureInitiativeState();
+      ensureAbilityState();
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch { /* ignore */ }
+      renderAll();
+    } finally {
+      isApplyingRemote = false;
+    }
+  }
+
+  function broadcastLiveResolution(payloadOrNull) {
+    if (!hasGmAuthority() || !window.BELLUM_SYNC) return;
+    window.BELLUM_SYNC.publishLiveResolution(payloadOrNull);
+  }
+
+  function applyRemoteLiveResolution(payload) {
+    remoteLiveResolution = payload && payload.active ? payload : null;
+    if (!remoteLiveResolution) {
+      if (!isGM()) {
+        highlightedRegionSectors = new Set();
+        highlightedSectors = new Set();
+        renderHexMap();
+      }
+      const drawer = el('live-res-drawer');
+      if (drawer) drawer.classList.add('hidden');
+      syncLiveResolutionPopout(null);
+      return;
+    }
+    if (!isGM()) {
+      renderLiveResolutionSpectator();
+      if (liveResFollowMap) {
+        highlightedRegionSectors = new Set(remoteLiveResolution.regionSectors || []);
+        highlightedSectors = new Set(remoteLiveResolution.selectedSectors || []);
+        renderHexMap();
+      }
+    } else {
+      const drawer = el('live-res-drawer');
+      if (drawer) drawer.classList.add('hidden');
+    }
+  }
+
+  function buildLiveResolutionSpectatorInnerHtml(lr) {
+    if (!lr) {
+      return `<div class="empty-state" style="padding:20px;">No Phase Resolution currently in progress.</div>`;
+    }
+    const dieOrder = ['proficiency', 'ability', 'boost', 'challenge', 'difficulty', 'setback'];
+    const dieIconMap = {
+      proficiency: 'yellow', ability: 'green', boost: 'boost',
+      challenge: 'red', difficulty: 'purple', setback: 'setback'
+    };
+
+    const stepBar = (lr.stepsSummary || []).map(st => `
+      <span class="phase-step-chip ${st.active ? 'active' : ''} ${st.done ? 'done' : ''} ${st.crisisPoint ? 'crisis' : ''}">
+        ${esc(st.regionId)} · ${st.crisisPoint ? '⚡ Crisis' : (st.type === 'contested' ? 'Combat' : 'Unopposed')}${st.spentTriumphForCapture ? ' ★' : ''}
+      </span>`).join('');
+
+    const stageLabel = lr.stage === 'roller'
+      ? '🎲 Rolling Mass Combat'
+      : lr.stage === 'casualties'
+        ? '⚔ Assigning Casualties'
+        : (lr.stepType === 'contested' ? 'Setup & Territory' : 'Unopposed Conquest');
+
+    let stageContent = '';
+    if (lr.stage === 'roller' && lr.roller) {
+      const rl = lr.roller;
+      const diceIcons = dieOrder.map(id => {
+        const cnt = Number(rl.counts?.[id]) || 0;
+        if (!cnt) return '';
+        const def = D.GENESYS_DICE[id];
+        return `<span class="live-res-chip">${dieSvg(dieIconMap[id], def?.name || id)} ${cnt}× ${esc(def?.name || id)}</span>`;
+      }).filter(Boolean).join('');
+      const rerollSet = new Set(Array.isArray(rl.rerolledIndices) ? rl.rerolledIndices : []);
+      const res = rl.lastResult;
+      const rolledHtml = res ? `
+        ${rl.maxRerolls > 0 ? `<div class="olp-bar" style="font-size:10px;"><strong>↻ One Last Push</strong> (${esc(rl.olpNames || '')}) — Rerolls: <strong>${rl.rerollsUsed || 0}/${rl.maxRerolls}</strong> · Strain: <strong>${(rl.rerollsUsed || 0) * 2}</strong></div>` : ''}
+        <div class="rolled-tray">
+          ${(res.rolled || []).map((r, idx) => {
+            const def = D.GENESYS_DICE[r.dieId];
+            const isRe = rerollSet.has(idx);
+            return `<span class="rolled-die-badge ${isRe ? 'rerolled' : ''}" style="--d-color:${def?.color || '#94A3B8'};">${dieSvg(dieIconMap[r.dieId])}<span>${esc(r.face?.label || '')}${isRe ? ' ↻' : ''}</span></span>`;
+          }).join('')}
+        </div>
+        <div class="net-summary-bar ${res.succeeded ? 'win' : 'lose'}">
+          <div>
+            <div style="font-size:9.5px;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-muted);font-weight:700;">Net Result — ${res.succeeded ? 'Success' : 'Failure'}</div>
+            <div class="flex-row wrap" style="margin-top:3px;">${formatNetResultBadges(res)}</div>
+          </div>
+          <div class="muted mono" style="font-size:9.5px;text-align:right;">Raw: ${res.raw?.s || 0}S ${res.raw?.tr || 0}Tr / ${res.raw?.f || 0}F ${res.raw?.de || 0}De<br/>${res.raw?.a || 0}A / ${res.raw?.t || 0}T</div>
+        </div>` : `<div class="info-callout">GM is preparing the dice pool — waiting for the roll...</div>`;
+
+      stageContent = `
+        <div class="info-callout" style="padding:6px 8px;">
+          <strong>${esc(rl.title || 'Mass Combat Roller')}</strong>
+          <span class="muted" style="font-size:9.8px;">${esc(rl.contextLabel || '')}</span>
+        </div>
+        <div class="live-res-chip-list">${diceIcons || '<span class="muted">No dice added yet.</span>'}</div>
+        ${rl.manual && (rl.manual.s || rl.manual.a || rl.manual.tr || rl.manual.f || rl.manual.t || rl.manual.de) ? `
+          <div class="muted mono" style="font-size:9.5px;">Manual: +${rl.manual.s || 0}S +${rl.manual.a || 0}A +${rl.manual.tr || 0}Tr / +${rl.manual.f || 0}F +${rl.manual.t || 0}T +${rl.manual.de || 0}De</div>` : ''}
+        ${rolledHtml}
+      `;
+    } else if (lr.stage === 'casualties' && lr.casualties) {
+      const ca = lr.casualties;
+      const clHtml = (ca.spendChecklist || []).length
+        ? `<div class="spend-checklist">${ca.spendChecklist.map(it => `<span class="spend-check-item ${it.type} ${it.spent ? 'spent' : ''}">${it.spent ? '☑' : '☐'} ${esc(it.label)}</span>`).join('')}</div>`
+        : '';
+      const activeSugs = (ca.suggestions || []).filter(s => s.active);
+      stageContent = `
+        ${(ca.summaryLines || []).length ? `<div class="info-callout" style="padding:6px 8px;">${ca.summaryLines.map(l => `<div style="font-size:10.5px;">${l}</div>`).join('')}</div>` : ''}
+        ${ca.crisisInitiated ? `<div class="crisis-trigger-card active" style="padding:6px 8px;"><div class="crisis-trigger-kicker">⚡ CRISIS POINT INITIATED (${esc(D.FACTIONS[ca.crisisInitiatedBy]?.short || ca.crisisInitiatedBy)})</div></div>` : ''}
+        ${clHtml ? `<div><div class="form-label" style="margin-bottom:3px;">Spend Checklist</div>${clHtml}</div>` : ''}
+        ${activeSugs.length ? `<div class="live-res-chip-list">${activeSugs.map(s => `<span class="live-res-chip selected">${s.isEnemy ? 'Enemy: ' : ''}${s.text.replace(/<[^>]+>/g, '')}</span>`).join('')}</div>` : ''}
+        ${ca.surgeon?.applied ? `<div class="live-res-chip boost">🩺 Surgeon Commander: -1 Allied Loss applied</div>` : ''}
+        ${ca.spentCapture ? `<div class="live-res-chip selected">★ Triumph spent for +1 Sector Capture</div>` : ''}
+        ${(ca.carryoverQueued || []).length ? `<div><div class="form-label" style="margin-bottom:2px;">Queued Next-Phase Effects</div><div class="live-res-chip-list">${ca.carryoverQueued.map(c => `<span class="live-res-chip boost">${esc(c)}</span>`).join('')}</div></div>` : ''}
+        <div class="info-callout warn" style="padding:5px 8px;">
+          <strong>Suggested Losses:</strong>
+          <div class="flex-row wrap" style="gap:10px;font-size:10.5px;">
+            ${ca.suggested?.allied !== undefined ? `<span>Allied: <strong>-${ca.suggested.allied}</strong></span>` : ''}
+            ${ca.suggested?.mahact !== undefined ? `<span>Mahact: <strong>-${ca.suggested.mahact}</strong></span>` : ''}
+            ${ca.suggested?.vuilraith !== undefined ? `<span>Vuil'raith: <strong>-${ca.suggested.vuilraith}</strong></span>` : ''}
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          ${(ca.fleets || []).map(f => `
+            <div class="live-res-fleet-row ${esc(f.faction)}">
+              <span><strong>${esc(f.name)}</strong> <span class="muted mono" style="font-size:9.3px;">(${esc(f.sector)})</span></span>
+              <span class="mono">SZ ${f.currentSize} → <strong style="color:${f.delta < 0 ? '#FCA5A5' : (f.delta > 0 ? '#86EFAC' : '#F8FAFC')};">${f.nextSize}</strong> ${f.delta ? `(${f.delta > 0 ? `+${f.delta}` : f.delta})` : ''}</span>
+            </div>`).join('')}
+        </div>
+      `;
+    } else {
+      const poolsHtml = (lr.pools || []).map(p => `
+        <div class="live-res-mini-pool ${esc(p.faction)}">
+          <div class="flex-between">
+            <strong>${esc(p.label)}</strong>
+            <span class="mono muted" style="font-size:9.5px;">${p.combinedSize}sz / ${p.weightedAvgQuality}q</span>
+          </div>
+          <div class="flex-between wrap" style="gap:4px;">
+            <span class="dice-icons">${renderDicePoolHtml(p.yellow, p.green, p.setback, p.isEnemy, p.boost)}</span>
+            <span class="muted" style="font-size:9.2px;">${esc(p.fleetsSummary || '')}</span>
+          </div>
+          ${(p.tags || []).length ? `<div class="live-res-chip-list">${p.tags.map(t => `<span class="live-res-chip ${esc(t.cls || '')}">${esc(t.text)}</span>`).join('')}</div>` : ''}
+        </div>`).join('');
+
+      const clHtml = (lr.spendChecklist || []).length
+        ? `<div class="spend-checklist">${lr.spendChecklist.map(it => `<span class="spend-check-item ${it.type} ${it.spent ? 'spent' : ''}">${it.spent ? '☑' : '☐'} ${esc(it.label)}</span>`).join('')}</div>`
+        : '';
+
+      stageContent = `
+        <div class="info-callout" style="padding:6px 8px;">
+          <strong>Phase ${lr.phaseNum} — ${esc(lr.regionId)}: ${esc(lr.regionName || '')}</strong>
+          <span class="muted" style="font-size:9.8px;">GM is walking through this region · ${lr.stepType === 'contested' ? 'Contested' : 'Unopposed'}</span>
+        </div>
+        ${(lr.carryover || []).length ? `<div class="live-res-chip-list">${lr.carryover.map(c => `<span class="live-res-chip selected">Carryover: ${esc(c)}</span>`).join('')}</div>` : ''}
+        ${(lr.conditions || []).length ? `<div class="live-res-chip-list">${lr.conditions.map(c => `<span class="live-res-chip ${esc(c.cls)}">${esc(c.label)}</span>`).join('')}</div>` : ''}
+        ${poolsHtml || '<div class="muted" style="font-size:10px;">No active fleets stationed here.</div>'}
+        ${(lr.pcs || []).length || (lr.visibleNems || []).length ? `
+          <div class="live-res-chip-list">
+            ${(lr.pcs || []).map(p => `<span class="live-res-chip boost">${esc(p.name)} (L${p.leadershipRanks})${p.leading ? ' ★Lead' : ''}</span>`).join('')}
+            ${(lr.visibleNems || []).map(n => `<span class="live-res-chip setback">${esc(n.name)} (L${n.leadershipRanks})${n.leading ? ' ★Lead' : ''}</span>`).join('')}
+          </div>` : ''}
+        ${lr.crisisPoint ? `<div class="crisis-trigger-card active" style="padding:6px 8px;"><div class="crisis-trigger-kicker">⚡ CRISIS POINT DECLARED${lr.seizeMomentUsed ? ' (SEIZE THE MOMENT)' : ''}</div><span style="font-size:10px;color:#FEF3C7;">Fallback sectors below only apply if the Crisis fails.</span></div>` : ''}
+        ${(lr.summaryLines || []).length ? `<div class="info-callout" style="padding:6px 8px;border-color:rgba(232,199,123,0.45);">${lr.summaryLines.map(l => `<div style="font-size:10.2px;">${l}</div>`).join('')}${lr.lastResultBadges ? `<div class="flex-row wrap" style="margin-top:3px;gap:4px;">${lr.lastResultBadges}</div>` : ''}</div>` : ''}
+        ${clHtml}
+        <div>
+          <div class="form-label" style="margin-bottom:3px;">${lr.crisisPoint ? 'Fallback Sectors' : 'Selected Sectors to Flip'} → <strong>${esc(D.FACTIONS[lr.winner]?.short || lr.winner || '')}</strong></div>
+          <div class="live-res-chip-list">
+            ${(lr.selectedSectors || []).length
+              ? lr.selectedSectors.map(sid => `<span class="live-res-chip selected">${esc(sid)}</span>`).join('')
+              : '<span class="muted" style="font-size:10px;">None selected yet</span>'}
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="phase-step-bar">${stepBar}</div>
+      <span class="live-res-stage-pill ${esc(lr.stage || 'wizard')}">${stageLabel}</span>
+      ${stageContent}
+    `;
+  }
+
+  function syncLiveResolutionPopout(lr) {
+    if (!liveResPopoutWin || liveResPopoutWin.closed) {
+      liveResPopoutWin = null;
+      return;
+    }
+    const root = liveResPopoutWin.document.getElementById('popout-root');
+    if (!root) return;
+    root.innerHTML = lr
+      ? buildLiveResolutionSpectatorInnerHtml(lr)
+      : `<div class="info-callout" style="margin:12px;"><strong>Phase Resolution Ended</strong><span class="muted">You can close this window or leave it open for the next phase.</span></div>`;
+  }
+
+  function openLiveResolutionPopout() {
+    const win = window.open('', 'bellum_live_res_spectator', 'width=560,height=780,resizable=yes,scrollbars=yes');
+    if (!win) {
+      toast('Popup blocked — allow popups for this site to use Pop Out.', 'warn');
+      return;
+    }
+    liveResPopoutWin = win;
+    const styleHref = new URL('styles.css', window.location.href).href;
+    win.document.open();
+    win.document.write(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Live Phase Resolution — Bellum Gloriosum</title>
+  <link rel="stylesheet" href="${esc(styleHref)}" />
+  <style>body{margin:0;padding:12px;background:#090E1A;color:#F1F5F9;display:flex;flex-direction:column;gap:8px;min-height:100vh;}</style>
+</head>
+<body>
+  <div class="live-res-header" style="border-radius:8px;border:1px solid rgba(232,199,123,0.45);">
+    <span class="live-res-title">⚡ Live Phase Resolution</span>
+    <span class="muted mono" style="font-size:9.5px;">Spectator Window</span>
+  </div>
+  <div id="popout-root" style="display:flex;flex-direction:column;gap:8px;"></div>
+</body>
+</html>`);
+    win.document.close();
+    win.focus();
+    setTimeout(() => syncLiveResolutionPopout(remoteLiveResolution), 80);
+  }
+
+  function renderLiveResolutionSpectator() {
+    const drawer = el('live-res-drawer');
+    if (!drawer) return;
+    if (!remoteLiveResolution || isGM()) {
+      drawer.classList.add('hidden');
+      return;
+    }
+    const lr = remoteLiveResolution;
+    drawer.classList.remove('hidden');
+    drawer.classList.toggle('minimized', liveResMinimized);
+    drawer.innerHTML = `
+      <div class="live-res-header">
+        <span class="live-res-title">⚡ Live Resolution · ${esc(lr.regionId || '')}</span>
+        <div class="flex-row" style="gap:4px;">
+          <button type="button" class="btn btn-xs ${liveResFollowMap ? 'btn-cyan' : ''}" id="lr-follow-btn" title="Highlight the GM's active region and selected sectors on your map">Map: ${liveResFollowMap ? 'Follow' : 'Free'}</button>
+          <button type="button" class="btn btn-xs" id="lr-popout-btn" title="Open Live Resolution in a separate window">Pop Out ↗</button>
+          <button type="button" class="btn btn-xs" id="lr-min-btn" title="${liveResMinimized ? 'Expand' : 'Minimize'}">${liveResMinimized ? '▲' : '—'}</button>
+        </div>
+      </div>
+      <div class="live-res-body">${buildLiveResolutionSpectatorInnerHtml(lr)}</div>
+    `;
+    drawer.querySelector('#lr-follow-btn').addEventListener('click', () => {
+      liveResFollowMap = !liveResFollowMap;
+      if (liveResFollowMap && remoteLiveResolution) {
+        highlightedRegionSectors = new Set(remoteLiveResolution.regionSectors || []);
+        highlightedSectors = new Set(remoteLiveResolution.selectedSectors || []);
+      } else {
+        highlightedRegionSectors = new Set();
+        highlightedSectors = new Set();
+      }
+      renderHexMap();
+      renderLiveResolutionSpectator();
+    });
+    drawer.querySelector('#lr-popout-btn').addEventListener('click', openLiveResolutionPopout);
+    drawer.querySelector('#lr-min-btn').addEventListener('click', () => {
+      liveResMinimized = !liveResMinimized;
+      renderLiveResolutionSpectator();
+    });
+    syncLiveResolutionPopout(lr);
+  }
+
+  function openMultiplayerModal() {
+    if (!window.BELLUM_SYNC) return;
+    const gmAuth = hasGmAuthority();
+
+    function renderSyncModal(body) {
+      const st = window.BELLUM_SYNC.getStatus();
+      const links = window.BELLUM_SYNC.buildShareLinks();
+      const presenceHtml = st.presence.length
+        ? `<div class="sync-presence-list">${st.presence.map(p => `<span class="sync-presence-pill ${p.role}">${p.role === 'gm' ? '★' : '●'} ${esc(p.label)}${p.isMe ? ' (you)' : ''}</span>`).join('')}</div>`
+        : '<div class="muted" style="font-size:10.5px;">Not connected to a live room yet.</div>';
+
+      if (!gmAuth) {
+        body.innerHTML = `
+          <div class="info-callout">
+            <strong>Connected as Player (Read + Allied/PC Edits)</strong>
+            <span>Room: <strong class="mono">${esc(st.roomId)}</strong> · Transport: <strong>${esc(st.transport)}</strong></span>
+            ${st.error ? `<span style="color:#FCA5A5;font-size:10.5px;">${esc(st.error)}</span>` : ''}
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="sync-display-name">Your Display Name</label>
+            <div class="flex-row" style="gap:6px;">
+              <input id="sync-display-name" class="form-input" value="${esc(st.displayLabel)}" placeholder="e.g., Alex (Ssai)" />
+              <button type="button" class="btn btn-sm btn-cyan" id="sync-save-name">Save</button>
+            </div>
+          </div>
+          <div class="form-field">
+            <label class="form-label">Online Participants (${st.presence.length})</label>
+            ${presenceHtml}
+          </div>
+        `;
+        body.querySelector('#sync-save-name').addEventListener('click', () => {
+          window.BELLUM_SYNC.setDisplayLabel(body.querySelector('#sync-display-name').value);
+          toast('Display name updated.', 'cyan');
+          renderSyncModal(body);
+        });
+        return;
+      }
+
+      const isLive = st.transport !== 'none';
+      const activePlayerLink = st.transport === 'localtest' ? links.localTestPlayerUrl : links.playerUrl;
+      body.innerHTML = `
+        <div class="info-callout ${st.connected ? '' : 'warn'}">
+          <strong>${st.transport === 'firebase' ? (st.connected ? '🟢 Live on Firebase Realtime DB' : 'Connecting to Firebase...') : st.transport === 'localtest' ? '🔵 Local Multi-Tab Test Active' : '⚪ Solo (Local Browser Storage)'}</strong>
+          <span>Room: <strong class="mono">${esc(st.roomId)}</strong> · Players get Player View; GM keeps the GM/Player preview toggle.</span>
+          ${st.error ? `<span style="color:#FCA5A5;font-size:10.5px;">${esc(st.error)}</span>` : ''}
+        </div>
+
+        <div class="form-field">
+          <label class="form-label">Online Participants (${st.presence.length})</label>
+          ${presenceHtml}
+        </div>
+
+        <div class="form-grid">
+          <div class="form-field full">
+            <label class="form-label" for="sync-db-url">Firebase Realtime Database URL</label>
+            <input id="sync-db-url" class="form-input mono" value="${esc(st.databaseURL || '')}" placeholder="https://your-project-default-rtdb.firebaseio.com" />
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="sync-room-id">Room ID</label>
+            <input id="sync-room-id" class="form-input mono" value="${esc(st.roomId)}" placeholder="bellum-gloriosum" />
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="sync-gm-key">GM Passphrase (Secret)</label>
+            <div class="flex-row" style="gap:4px;">
+              <input id="sync-gm-key" class="form-input mono" value="${esc(st.gmKey || '')}" placeholder="Leave blank or generate" />
+              <button type="button" class="btn btn-xs" id="sync-gen-key" title="Generate random passphrase">Gen</button>
+            </div>
+          </div>
+          <div class="form-field full">
+            <label class="form-label" for="sync-display-name">Your Display Name</label>
+            <input id="sync-display-name" class="form-input" value="${esc(st.displayLabel)}" placeholder="GM" />
+          </div>
+        </div>
+
+        <div class="flex-row wrap" style="gap:6px;">
+          <button type="button" class="btn btn-sm btn-gold" id="sync-connect-fb">Connect to Firebase &amp; Sync</button>
+          <button type="button" class="btn btn-sm btn-cyan" id="sync-local-test">Test Locally (Open Player Tab)</button>
+          ${st.transport === 'firebase' && st.connected ? `<button type="button" class="btn btn-sm" id="sync-push-full">Push My State to Room</button>` : ''}
+          ${isLive ? `<button type="button" class="btn btn-sm btn-danger" id="sync-disconnect">Disconnect (Solo)</button>` : ''}
+        </div>
+
+        <div class="form-field" style="padding-top:6px;border-top:1px solid var(--border-subtle);">
+          <label class="form-label">Player Link (safe to share on Discord)</label>
+          <div class="live-res-link-box">
+            <input class="form-input" readonly value="${esc(activePlayerLink)}" id="sync-player-link" />
+            <button type="button" class="btn btn-xs btn-cyan" data-copy-link="sync-player-link">Copy</button>
+          </div>
+        </div>
+        <div class="form-field">
+          <label class="form-label" style="color:#FDE68A;">GM Link (keep private!)</label>
+          <div class="live-res-link-box">
+            <input class="form-input" readonly value="${esc(st.transport === 'localtest' ? links.localTestGmUrl : links.gmUrl)}" id="sync-gm-link" />
+            <button type="button" class="btn btn-xs btn-gold" data-copy-link="sync-gm-link">Copy</button>
+          </div>
+        </div>
+        <div class="muted" style="font-size:10px;">
+          Need a free Firebase database? See <strong>FIREBASE_SETUP.md</strong> (~10–15 min one-time setup, \$0/mo). Use <strong>Test Locally</strong> right now to preview GM + Player + Live Phase Resolution across two browser tabs with zero setup.
+        </div>
+      `;
+
+      body.querySelector('#sync-gen-key').addEventListener('click', () => {
+        body.querySelector('#sync-gm-key').value = Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6);
+      });
+
+      body.querySelectorAll('[data-copy-link]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const inp = body.querySelector(`#${btn.dataset.copyLink}`);
+          if (!inp) return;
+          inp.select();
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(inp.value).then(() => toast('Link copied!', 'cyan')).catch(() => toast('Select and press Ctrl+C to copy.', 'warn'));
+          } else {
+            toast('Selected — press Ctrl+C to copy.', 'cyan');
+          }
+        });
+      });
+
+      body.querySelector('#sync-connect-fb').addEventListener('click', async () => {
+        const dbUrl = body.querySelector('#sync-db-url').value.trim();
+        const rId = body.querySelector('#sync-room-id').value.trim() || 'bellum-gloriosum';
+        const gKey = body.querySelector('#sync-gm-key').value.trim();
+        const lbl = body.querySelector('#sync-display-name').value.trim() || 'GM';
+        const res = await window.BELLUM_SYNC.connect({
+          transport: 'firebase',
+          databaseURL: dbUrl,
+          roomId: rId,
+          gmKey: gKey,
+          role: 'gm',
+          displayLabel: lbl,
+          seedIfEmpty: true
+        });
+        if (res?.ok) {
+          sessionRole = res.role;
+          toast(res.role === 'gm'
+            ? (res.roomHasData ? `Connected to room "${res.roomId}"!` : `Created & seeded room "${res.roomId}"!`)
+            : 'Connected in Player View (passphrase mismatch).', res.role === 'gm' ? 'cyan' : 'warn');
+          renderAll();
+        } else {
+          toast(res?.error || 'Connection failed.', 'warn');
+        }
+        renderSyncModal(body);
+      });
+
+      body.querySelector('#sync-local-test').addEventListener('click', async () => {
+        const rId = body.querySelector('#sync-room-id').value.trim() || 'bellum-gloriosum';
+        const lbl = body.querySelector('#sync-display-name').value.trim() || 'GM';
+        await window.BELLUM_SYNC.connect({ transport: 'localtest', roomId: rId, role: 'gm', displayLabel: lbl });
+        sessionRole = 'gm';
+        window.BELLUM_SYNC.pushFullState(state);
+        const testLinks = window.BELLUM_SYNC.buildShareLinks();
+        window.open(testLinks.localTestPlayerUrl, '_blank');
+        toast('Local Test active! Opened a synced Player tab.', 'cyan');
+        renderAll();
+        renderSyncModal(body);
+      });
+
+      const pushBtn = body.querySelector('#sync-push-full');
+      if (pushBtn) {
+        pushBtn.addEventListener('click', () => {
+          window.BELLUM_SYNC.pushFullState(state);
+          toast('Pushed full campaign state to room.', 'gold');
+        });
+      }
+      const discBtn = body.querySelector('#sync-disconnect');
+      if (discBtn) {
+        discBtn.addEventListener('click', () => {
+          window.BELLUM_SYNC.disconnect();
+          sessionRole = 'gm';
+          toast('Disconnected — back in Solo (Local) mode.', 'warn');
+          renderAll();
+          renderSyncModal(body);
+        });
+      }
+    }
+
+    openModal({
+      title: gmAuth ? 'Live Multiplayer Sync & Share Links (v2.0)' : 'Live Session Connection',
+      wide: true,
+      bodyHtml: '',
+      footerHtml: `<button type="button" class="btn btn-gold" id="modal-cancel">Close</button>`,
+      onMount: body => {
+        renderSyncModal(body);
+        el('modal-cancel').addEventListener('click', closeModal);
+      }
+    });
   }
 
   function toast(message, variant = 'gold') {
@@ -1986,6 +2535,7 @@
     const plBtn = el('btn-mode-player');
     gmBtn.classList.toggle('active', isGM());
     plBtn.classList.toggle('active', !isGM());
+    updateSyncBannerUI();
 
     const sessBtn = el('btn-edit-session');
     const dayBtn = el('btn-edit-day');
@@ -6709,7 +7259,8 @@
       onApplyResult = null,
       onCancel = null,
       isMassCombat = false,
-      oneLastPushPcs = []
+      oneLastPushPcs = [],
+      onLiveUpdate = null
     } = opts;
 
     const counts = {
@@ -6882,12 +7433,28 @@
         manual.de = Math.max(0, Math.round(Number(body.querySelector('#ms-de').value) || 0));
       };
 
+      const emitRollerLive = () => {
+        if (typeof onLiveUpdate !== 'function') return;
+        onLiveUpdate({
+          title,
+          contextLabel: lblInp ? (lblInp.value.trim() || contextLabel) : contextLabel,
+          counts: { ...counts },
+          manual: { ...manual },
+          lastResult: lastResult ? clone(lastResult) : null,
+          rerollsUsed,
+          maxRerolls,
+          olpNames,
+          rerolledIndices: [...rerolledIndices]
+        });
+      };
+
       body.querySelectorAll('[data-die-step]').forEach(btn => {
         btn.addEventListener('click', () => {
           syncManual();
           const id = btn.dataset.dieId;
           counts[id] = Math.max(0, Math.min(20, counts[id] + Number(btn.dataset.dieStep)));
           body.querySelector(`#dc-${id}`).textContent = String(counts[id]);
+          emitRollerLive();
         });
       });
 
@@ -7021,6 +7588,10 @@
           onApplyResult(lastResult);
         };
       }
+      body.querySelectorAll('.manual-sym-box input').forEach(inp => {
+        inp.addEventListener('change', () => { syncManual(); emitRollerLive(); });
+      });
+      emitRollerLive();
     }
 
     const hasReturn = typeof onCancel === 'function';
@@ -7298,7 +7869,7 @@
       : `<div class="muted" style="font-size:10.5px;">No active fleets currently stationed in ${esc(regionId)}.</div>`;
   }
 
-  function openFleetLossModal({ regionId, summaryLines, baseSuggestedByFaction, battleResults, spendChecklist, suggestions = [], captureSuggestion = null, onDone = null, onCancel = null }) {
+  function openFleetLossModal({ regionId, summaryLines, baseSuggestedByFaction, battleResults, spendChecklist, suggestions = [], captureSuggestion = null, onDone = null, onCancel = null, onLiveUpdate = null }) {
     const c = getRegionCombatants(regionId);
     const pNum = getPhaseInfo(state.meta.currentDay, state.meta).phaseNum;
     const regionChars = getCharsInRegion(regionId, { includePcs: true, includeNemeses: true, respectFog: !isGM() });
@@ -7844,6 +8415,38 @@
         });
       }
 
+      const emitLossLive = () => {
+        if (typeof onLiveUpdate !== 'function') return;
+        onLiveUpdate({
+          summaryLines: [...summaryLines],
+          spendChecklist: clone(spendChecklist || []),
+          suggested: computeCurrentSuggested(),
+          suggestions: suggestions.map(s => ({ id: s.id, text: s.text, active: activePrevention.has(s.id), isEnemy: Boolean(s.isEnemy) })),
+          captureSuggestion: captureSuggestion ? clone(captureSuggestion) : null,
+          spentCapture,
+          surgeon: { available: surgeonPcs.length > 0 && baseSuggestedByFaction.allied !== undefined, applied: surgeonApplied, rollText: surgeonRollText },
+          crisisInitiated,
+          crisisInitiatedBy,
+          carryoverQueued: carryoverOptions.filter(o => activeCarryKeys.has(o.key)).map(o => o.label),
+          fleets: editableFleets.map(f => ({
+            id: f.id,
+            name: f.name,
+            faction: f.faction,
+            sector: f.sector,
+            currentSize: f.size,
+            delta: deltas[f.id] || 0,
+            nextSize: Math.max(0, Math.min(5, f.size + (deltas[f.id] || 0)))
+          }))
+        });
+      };
+
+      const clWrapLoss = body.querySelector('#loss-checklist-wrap');
+      if (clWrapLoss) {
+        clWrapLoss.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+          cb.addEventListener('change', emitLossLive);
+        });
+      }
+
       body.querySelectorAll('[data-loss-step]').forEach(btn => {
         btn.addEventListener('click', () => {
           const fid = btn.dataset.fid;
@@ -7854,8 +8457,11 @@
           body.querySelector(`#lv-${fid}`).textContent = String(next);
           body.querySelector(`#lv-${fid}`).style.color = deltas[fid] < 0 ? '#FCA5A5' : (deltas[fid] > 0 ? '#86EFAC' : '#F8FAFC');
           body.querySelector(`#ld-${fid}`).textContent = deltas[fid] > 0 ? `+${deltas[fid]}` : String(deltas[fid]);
+          emitLossLive();
         });
       });
+
+      emitLossLive();
     }
 
     const finalize = () => ({
@@ -8043,7 +8649,7 @@
     };
   }
 
-  function openRegionMassCombat(regionId, onDone = null, onCancel = null) {
+  function openRegionMassCombat(regionId, onDone = null, onCancel = null, liveHooks = null) {
     const reg = getRegion(regionId);
     if (!reg) return;
     const c = getRegionCombatants(regionId);
@@ -8143,6 +8749,7 @@
         initialManual: { s: mod.manualSuccess, f: mod.manualFailure },
         oneLastPushPcs,
         isMassCombat: true,
+        onLiveUpdate: liveHooks?.onRollerUpdate || null,
         onCancel
       });
       return;
@@ -8168,6 +8775,7 @@
         },
         applyButtonLabel: 'Next: Allied vs Combined →',
         isMassCombat: true,
+        onLiveUpdate: liveHooks?.onRollerUpdate || null,
         onCancel,
         onApplyResult: res1 => {
           const loss1 = calcSideLosses(res1.netSuccess);
@@ -8191,6 +8799,7 @@
             oneLastPushPcs,
             applyButtonLabel: 'Review Combined Losses →',
             isMassCombat: true,
+            onLiveUpdate: liveHooks?.onRollerUpdate || null,
             onCancel,
             onApplyResult: res2 => {
               const loss2 = calcSideLosses(res2.netSuccess);
@@ -8221,6 +8830,7 @@
                 spendChecklist: checklist,
                 suggestions: preventSuggestions,
                 captureSuggestion: capSug,
+                onLiveUpdate: liveHooks?.onLossUpdate || null,
                 onDone,
                 onCancel
               });
@@ -8256,6 +8866,7 @@
       oneLastPushPcs: useAlliedMods ? oneLastPushPcs : [],
       applyButtonLabel: 'Review Losses →',
       isMassCombat: true,
+      onLiveUpdate: liveHooks?.onRollerUpdate || null,
       onCancel,
       onApplyResult: res => {
         const losses = calcSideLosses(res.netSuccess);
@@ -8279,6 +8890,7 @@
           spendChecklist: checklist,
           suggestions: preventSuggestions,
           captureSuggestion: capSug,
+          onLiveUpdate: liveHooks?.onLossUpdate || null,
           onDone,
           onCancel
         });
@@ -8518,6 +9130,108 @@
       travelLogLen: state.travelLog.length
     });
 
+    function emitWizardLive(stage = 'wizard', extra = {}) {
+      if (!hasGmAuthority() || !window.BELLUM_SYNC) return;
+      const cur = steps[stepIdx];
+      const reg = cur ? getRegion(cur.regionId) : null;
+      if (!cur || !reg) return;
+      const c = getRegionCombatants(reg.id);
+      const custodian = getSector('C3')?.controller || 'independent';
+      const r3 = getR3SpaceCannonModifiers(reg.id);
+      const mod = computeRegionCombatModifiers(reg.id);
+      const modObj = ensureRegionCombatMod(reg.id);
+      const pTemp = modObj.phaseTemp;
+      const pools = [];
+      if (c.hasAllied) {
+        const pBase = D.computeDicePool(c.alliedPoolInput);
+        const pEff = applyEffectiveQualityToPool(pBase, mod.alliedQOverride, mod.alliedQDelta);
+        const pUp = D.applyUpgradesAndDowngrades(pEff.yellow, pEff.green, mod.alliedUpgrade, mod.alliedDowngrade);
+        const boost = (custodian === 'allied' ? 1 : 0) + r3.alliedBoost + mod.alliedBoost;
+        const setback = Math.max(0, (Number(c.setbacks?.allied) || 0) + mod.alliedSetback - mod.alliedSetbackRemove);
+        const tags = [];
+        if (custodian === 'allied') tags.push({ cls: 'boost', text: 'Custodian +1 BL' });
+        if (r3.alliedBoost > 0) tags.push({ cls: 'boost', text: 'Space Cannon +1 BL' });
+        if (c.neuroglaive.allied.active) tags.push({ cls: 'setback', text: 'Neuroglaive -1 SZ' });
+        if (mod.manualSuccess > 0) tags.push({ cls: 'boost', text: `+${mod.manualSuccess}S` });
+        pools.push({ faction: 'allied', label: 'Allied Forces', isEnemy: false, combinedSize: pEff.combinedSize, weightedAvgQuality: pEff.weightedAvgQuality, yellow: pUp.yellow, green: pUp.green, boost, setback, fleetsSummary: c.allied.map(f => `${f.name} (${f.size})`).join(', '), tags });
+      }
+      if (c.hasMahact) {
+        const pBase = D.computeDicePool(c.mahactPoolInput);
+        const pEff = applyEffectiveQualityToPool(pBase, mod.enemyQOverride, mod.enemyQDelta);
+        const pUp = D.applyUpgradesAndDowngrades(pEff.yellow, pEff.green, mod.enemyUpgrade, mod.enemyDowngrade);
+        const boost = mod.enemyBoost;
+        const setback = Math.max(0, (Number(c.setbacks?.mahact) || 0) + (custodian === 'mahact' ? 1 : 0) + r3.mahactSetback + mod.enemySetback - mod.enemySetbackRemove);
+        const tags = [];
+        if (custodian === 'mahact') tags.push({ cls: 'setback', text: 'Custodian +1 B' });
+        if (r3.mahactSetback > 0) tags.push({ cls: 'setback', text: 'Space Cannon +1 B' });
+        if (c.neuroglaive.mahact.active) tags.push({ cls: 'setback', text: 'Neuroglaive -1 SZ' });
+        if (mod.manualFailure > 0) tags.push({ cls: 'setback', text: `+${mod.manualFailure}F` });
+        pools.push({ faction: 'mahact', label: 'Mahact Alliance', isEnemy: true, combinedSize: pEff.combinedSize, weightedAvgQuality: pEff.weightedAvgQuality, yellow: pUp.yellow, green: pUp.green, boost, setback, fleetsSummary: c.mahact.map(f => `${f.name} (${f.size})`).join(', '), tags });
+      }
+      if (c.hasVuil) {
+        const pBase = D.computeDicePool(c.vuilPoolInputNg);
+        const pEff = applyEffectiveQualityToPool(pBase, mod.enemyQOverride, mod.enemyQDelta);
+        const pUp = D.applyUpgradesAndDowngrades(pEff.yellow, pEff.green, mod.enemyUpgrade, mod.enemyDowngrade);
+        const boost = mod.enemyBoost;
+        const setback = Math.max(0, (Number(c.setbacks?.vuilraith) || 0) + (custodian === 'vuilraith' ? 1 : 0) + mod.enemySetback - mod.enemySetbackRemove);
+        const tags = [];
+        if (custodian === 'vuilraith') tags.push({ cls: 'setback', text: 'Custodian +1 B' });
+        if (c.neuroglaive.vuilraith.active) tags.push({ cls: 'setback', text: 'Neuroglaive -1 SZ' });
+        pools.push({ faction: 'vuilraith', label: "Vuil'raith Cabal", isEnemy: true, combinedSize: pEff.combinedSize, weightedAvgQuality: pEff.weightedAvgQuality, yellow: pUp.yellow, green: pUp.green, boost, setback, fleetsSummary: c.vuilPoolInput.map(f => `${f.name} (${f.size})`).join(', '), tags });
+      }
+
+      const condLabels = [];
+      (pTemp.conditionsBoost || []).forEach(id => {
+        const def = (D.MASS_COMBAT_CONDITIONS?.boost || []).find(x => x.id === id);
+        if (def) condLabels.push({ cls: 'boost', label: `+BL: ${def.label}` });
+      });
+      (pTemp.conditionsSetback || []).forEach(id => {
+        const def = (D.MASS_COMBAT_CONDITIONS?.setback || []).find(x => x.id === id);
+        if (def) condLabels.push({ cls: 'setback', label: `+B: ${def.label}` });
+      });
+
+      const regPcs = getCharsInRegion(reg.id, { includePcs: true, includeNemeses: false });
+      const visibleNems = getCharsInRegion(reg.id, { includePcs: false, includeNemeses: true, respectFog: true });
+      const hiddenNemNames = new Set(getCharsInRegion(reg.id, { includePcs: false, includeNemeses: true, respectFog: false }).filter(n => n.hiddenFromPlayers).map(n => n.name));
+      const enemyLeadSafe = pTemp.enemyLeadBy && hiddenNemNames.has(pTemp.enemyLeadBy) ? 'Hidden Enemy Commander' : pTemp.enemyLeadBy;
+
+      const payload = {
+        active: true,
+        phaseNum: pNum,
+        stage,
+        stepIdx,
+        stepType: cur.type,
+        regionId: reg.id,
+        regionName: reg.name,
+        regionSectors: [...reg.sectors],
+        selectedSectors: [...selectedSectors],
+        winner: cur.type === 'contested' ? (cur.lastWinner || cur.sides?.[0] || 'allied') : cur.faction,
+        stepsSummary: steps.map((st, i) => ({
+          regionId: st.regionId,
+          type: st.type,
+          active: i === stepIdx,
+          done: Boolean(st.done),
+          crisisPoint: Boolean(st.crisisPoint),
+          spentTriumphForCapture: Boolean(st.spentTriumphForCapture)
+        })),
+        pools,
+        conditions: condLabels,
+        carryover: (modObj.carryover || []).filter(e => Number(e.forPhase) === pNum).map(e => e.label || e.kind),
+        pcs: regPcs.map(p => ({ id: p.id, name: p.name, leadershipRanks: Number(p.leadershipRanks) || 0, leading: pTemp.alliedLeadBy === p.name })),
+        visibleNems: visibleNems.map(n => ({ id: n.id, name: n.name, leadershipRanks: Number(n.leadershipRanks) || 0, leading: enemyLeadSafe === n.name })),
+        summaryLines: cur.summaryLines || [],
+        lastResultBadges: cur.lastResultBadges || '',
+        spendChecklist: clone(cur.spendChecklist || []),
+        captureSuggestion: cur.captureSuggestion ? clone(cur.captureSuggestion) : null,
+        spentTriumphForCapture: Boolean(cur.spentTriumphForCapture),
+        crisisPoint: Boolean(cur.crisisPoint),
+        crisisInitiatedBy: cur.crisisInitiatedBy || null,
+        seizeMomentUsed: Boolean(cur.seizeMomentUsed),
+        ...extra
+      };
+      broadcastLiveResolution(payload);
+    }
+
     function executeCancelPhase() {
       state.sectors = clone(prePhaseBackup.sectors);
       state.regions = clone(prePhaseBackup.regions);
@@ -8539,6 +9253,7 @@
       highlightedRegionSectors = new Set();
       highlightedSectors = new Set();
       hoveredSectorId = null;
+      broadcastLiveResolution(null);
       saveState();
       renderAll();
       closeModal();
@@ -8570,6 +9285,7 @@
           else selectedSectors.add(sid);
           b.classList.toggle('selected', selectedSectors.has(sid));
           syncHighlights();
+          emitWizardLive('wizard');
         });
         b.addEventListener('mouseenter', () => {
           hoveredSectorId = sid;
@@ -8640,6 +9356,7 @@
         renderStep();
       } else {
         state.pendingPhase = null;
+        broadcastLiveResolution(null);
         saveState();
         renderAll();
         promptAdvanceSessionAfterPhase(pNum);
@@ -8649,6 +9366,7 @@
     function renderStep() {
       const cur = steps[stepIdx];
       const reg = getRegion(cur.regionId);
+      emitWizardLive('wizard');
       const stepBar = steps.map((st, i) => `
         <span class="phase-step-chip ${i === stepIdx ? 'active' : ''} ${st.done ? 'done' : ''} ${st.crisisPoint ? 'crisis' : ''}">
           ${esc(st.regionId)} · ${st.crisisPoint ? '⚡ Crisis' : (st.type === 'contested' ? 'Combat' : 'Unopposed')}${st.spentTriumphForCapture ? ' ★' : ''}
@@ -9217,6 +9935,20 @@
               });
             }
 
+            const pwWinSel = body.querySelector('#pw-winner');
+            if (pwWinSel) {
+              pwWinSel.addEventListener('change', () => {
+                cur.lastWinner = pwWinSel.value;
+                emitWizardLive('wizard');
+              });
+            }
+            const pwClEl = body.querySelector('#pw-checklist-wrap');
+            if (pwClEl) {
+              pwClEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+                cb.addEventListener('change', () => emitWizardLive('wizard'));
+              });
+            }
+
             el('pw-roll-btn').addEventListener('click', () => {
               confirmSkipRoll = false;
               confirmPwCrisis = false;
@@ -9245,7 +9977,10 @@
                   : getRecommendedCaptureSectors(reg.id, cur.lastWinner, wantCount);
                 selectedSectors = new Set(recTargets);
                 renderStep();
-              }, () => renderStep());
+              }, () => renderStep(), {
+                onRollerUpdate: r => emitWizardLive('roller', { roller: r }),
+                onLossUpdate: l => emitWizardLive('casualties', { casualties: l })
+              });
             });
             el('pw-next-btn').addEventListener('click', () => {
               if (!cur.combatRolled && !cur.crisisPoint && !confirmSkipRoll) {
@@ -9891,22 +10626,28 @@
     renderForces();
     renderTransitQueue();
     renderInactiveFleets();
+    renderLiveResolutionSpectator();
   }
 
   // ===== EVENT WIRING =====
   function init() {
     el('btn-mode-player').addEventListener('click', () => {
+      if (!hasGmAuthority()) return;
       state.meta.mode = 'player';
-      toast('Switched to Player Mode (Allied fleets unlocked).', 'cyan');
-      saveState();
+      toast('Previewing Player View (Allied fleets unlocked).', 'cyan');
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch { /* ignore */ }
       renderAll();
     });
     el('btn-mode-gm').addEventListener('click', () => {
+      if (!hasGmAuthority()) return;
       state.meta.mode = 'gm';
       toast('Switched to GM Mode (all fleets & editing unlocked).', 'gold');
-      saveState();
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch { /* ignore */ }
       renderAll();
     });
+
+    const liveSyncBtn = el('btn-live-sync');
+    if (liveSyncBtn) liveSyncBtn.addEventListener('click', openMultiplayerModal);
 
     el('btn-advance-session').addEventListener('click', confirmAdvanceSession);
     el('btn-timeline-view').addEventListener('click', openTimelineModal);
@@ -10215,6 +10956,29 @@
     ensureCharacterData();
     ensureInitiativeState();
     syncNemesisFogOfWar(true);
+    if (typeof window !== 'undefined' && window.BELLUM_SYNC) {
+      window.BELLUM_SYNC.init({
+        getState: () => state,
+        applyRemoteSlices,
+        applyRemoteLiveResolution,
+        onStatusChange: st => {
+          const prevRole = sessionRole;
+          sessionRole = st.sessionRole || 'gm';
+          if (sessionRole === 'player') state.meta.mode = 'player';
+          updateSyncBannerUI(st);
+          if (prevRole !== sessionRole) renderAll();
+        },
+        onPresenceChange: () => updateSyncBannerUI()
+      }).then(res => {
+        if (res && res.role) {
+          const prev = sessionRole;
+          sessionRole = res.role;
+          if (sessionRole === 'player') state.meta.mode = 'player';
+          updateSyncBannerUI();
+          if (prev !== sessionRole) renderAll();
+        }
+      });
+    }
     renderAll();
     requestAnimationFrame(() => applyMapZoom(computeFitZoom()));
   }
