@@ -22,6 +22,7 @@ Real-time multiplayer edition of the *Genesys: Embers of the Imperium* strategic
     - Hidden Nemeses remain masked inside the spectator view
   - Includes **`Map: Follow / Free`** toggle, **`Pop Out ↗`** separate browser window for second monitors, and **Minimize (`—`)**.
 - **Online Presence Roster:** Shows connected GM and Player display names inside the **Live Sync** modal and live participant count in the top banner.
+- **Optional RPG Sessions Story Point Sync (`rpgs-sync.js`):** Bidirectional Story Point bridge between an **RPG Sessions** table and Bellum Gloriosum via the GM's browser (Players need zero setup/tokens). Automatically paces polling to your Patreon tier (`X-RateLimit-*` / `Retry-After`) and pauses when the GM tab is hidden — see [RPGSESSIONS_SETUP.md](RPGSESSIONS_SETUP.md).
 
 ## Quick Local Test (Zero Setup)
 1. Serve this folder (e.g., `python3 -m http.server 8766 --bind 127.0.0.1`).
@@ -35,5 +36,8 @@ Real-time multiplayer edition of the *Genesys: Embers of the Imperium* strategic
 - `data.js` — Sectors, regions, factions, base64 logos, talents, abilities, rules, dice math, and initial initiative state.
 - `firebase-config.js` — Optional default Firebase Realtime Database config (leave blank on public repos; configure in-app with a private random Room ID).
 - `sync.js` — `window.BELLUM_SYNC` real-time engine (Firebase + Local Multi-Tab Test + Solo fallback).
+- `rpgs-sync.js` — `window.BELLUM_RPGS` optional bidirectional RPG Sessions Story Point bridge (GM browser only, localStorage-only credentials).
+- `cloudflare-worker/rpgs-proxy.js` — Copy-paste free Cloudflare Worker CORS proxy for RPG Sessions Story Point sync.
 - `app.js` — Campaign dashboard controller, Initiative tracker, Phase Resolution wizard, and Live Spectator integration.
 - `FIREBASE_SETUP.md` — Step-by-step free Firebase + GitHub Pages / Netlify deployment guide.
+- `RPGSESSIONS_SETUP.md` — Step-by-step free Cloudflare Worker + RPG Sessions Story Point sync guide.

@@ -37,6 +37,7 @@
   // v2.0 Multiplayer & Live Phase Resolution Spectator state
   let sessionRole = 'gm'; // 'gm' | 'player' (authenticated link role, distinct from local preview toggle)
   let isApplyingRemote = false;
+  let isApplyingRpgs = false;
   let remoteLiveResolution = null;
   let liveResMinimized = false;
   let liveResFollowMap = true;
@@ -332,6 +333,9 @@
     }
     if (!isApplyingRemote && typeof window !== 'undefined' && window.BELLUM_SYNC) {
       window.BELLUM_SYNC.syncDirtySlices(state, sessionRole);
+    }
+    if (!isApplyingRemote && !isApplyingRpgs && hasGmAuthority() && typeof window !== 'undefined' && window.BELLUM_RPGS && window.BELLUM_RPGS.isConnected()) {
+      window.BELLUM_RPGS.notifyLocalStoryPoints(state.storyPoints);
     }
   }
 
@@ -1150,6 +1154,7 @@
 
   function applyRemoteSlices(slices) {
     if (!slices || typeof slices !== 'object') return;
+    const spChangedFromRemote = Array.isArray(slices.storyPoints);
     isApplyingRemote = true;
     try {
       const localMode = sessionRole === 'player' ? 'player' : (state.meta?.mode || 'gm');
@@ -1211,6 +1216,31 @@
       renderAll();
     } finally {
       isApplyingRemote = false;
+    }
+    if (spChangedFromRemote && hasGmAuthority() && typeof window !== 'undefined' && window.BELLUM_RPGS && window.BELLUM_RPGS.isConnected()) {
+      window.BELLUM_RPGS.notifyLocalStoryPoints(state.storyPoints);
+    }
+  }
+
+  function applyRpgsStoryPoints(pool, meta = {}) {
+    if (!pool || !window.BELLUM_RPGS) return;
+    const rec = window.BELLUM_RPGS.reconcileStoryPointsArray(state.storyPoints, pool.lightSide, pool.darkSide);
+    if (!rec.changed) return;
+    isApplyingRpgs = true;
+    try {
+      state.storyPoints = rec.next;
+      saveState();
+    } finally {
+      isApplyingRpgs = false;
+    }
+    renderStoryPoints();
+    renderAbilitiesPanel();
+    renderForces();
+    if (!meta.isAuto) {
+      const label = meta.isInitial
+        ? `Synced Story Points from RPG Sessions (Players: ${pool.lightSide} · GM: ${pool.darkSide}).`
+        : `RPG Sessions updated Story Points (Players: ${pool.lightSide} · GM: ${pool.darkSide}).`;
+      toast(label, 'cyan');
     }
   }
 
@@ -1570,6 +1600,87 @@
         <div class="muted" style="font-size:10px;">
           Need a free Firebase database? See <strong>FIREBASE_SETUP.md</strong> (~10–15 min one-time setup, \$0/mo). Use <strong>Test Locally</strong> right now to preview GM + Player + Live Phase Resolution across two browser tabs with zero setup.
         </div>
+        ${(() => {
+          if (!window.BELLUM_RPGS) return '';
+          const rs = window.BELLUM_RPGS.getStatus();
+          const rl = rs.rateLimit || {};
+          const pillCls = rs.connected ? (rs.throttled ? 'throttled' : 'connected') : (rs.error ? 'error' : '');
+          const pillText = rs.connected
+            ? (rs.throttled ? 'Throttled' : `Connected${rs.gameName ? `: ${rs.gameName}` : ''}`)
+            : (rs.error ? 'Error' : 'Off');
+          const resetSec = rl.resetAt ? Math.max(0, Math.ceil((rl.resetAt - Date.now()) / 1000)) : null;
+          const quotaText = rl.limit != null && rl.remaining != null
+            ? `Quota: ${rl.remaining}/${rl.limit}${resetSec != null ? ` (resets in ${resetSec}s)` : ''}`
+            : '';
+          const lastSyncText = rs.lastSyncAt ? `Last sync: ${new Date(rs.lastSyncAt).toLocaleTimeString()}` : '';
+          const acctText = rs.me
+            ? `@${rs.me.username || rs.me.email || 'token'} (${(rs.me.scopes || []).join(', ') || 'unknown'})`
+            : '';
+          const infoParts = [acctText, quotaText, lastSyncText].filter(Boolean);
+          const games = Array.isArray(rs.cachedGames) ? rs.cachedGames : [];
+          const hasSavedInList = games.some(g => g.id === rs.gameId);
+          const gameOptsHtml = [
+            `<option value="">— Select a table or paste UUID below —</option>`,
+            ...(!hasSavedInList && rs.gameId ? [`<option value="${esc(rs.gameId)}" selected>${esc(rs.gameName ? `${rs.gameName} (${rs.gameId.slice(0, 8)}…)` : rs.gameId)}</option>`] : []),
+            ...games.map(g => `<option value="${esc(g.id)}" ${g.id === rs.gameId ? 'selected' : ''}>${esc(g.name)}${g.isGameMaster ? ' ★GM' : ''}</option>`)
+          ].join('');
+          const openAttr = (rs.connected || rs.error || rs.proxyUrl || rs.token) ? 'open' : '';
+          return `
+            <details class="rpgs-details" id="rpgs-details" ${openAttr}>
+              <summary class="rpgs-summary">
+                <span class="rpgs-summary-label">RPG Sessions Story Point Sync</span>
+                <span class="rpgs-status-pill ${pillCls}">${esc(pillText)}</span>
+              </summary>
+              <div class="rpgs-body">
+                ${(infoParts.length || rs.error) ? `
+                  <div class="info-callout ${rs.error ? 'warn' : ''}" style="padding:6px 8px;">
+                    ${infoParts.length ? `<span class="mono" style="font-size:10px;">${esc(infoParts.join(' · '))}</span>` : ''}
+                    ${rs.error ? `<span style="color:#FCA5A5;font-size:10.2px;">${esc(rs.error)}</span>` : ''}
+                  </div>` : ''}
+                <div class="form-grid">
+                  <div class="form-field full">
+                    <label class="form-label" for="rpgs-proxy-url">CORS Proxy URL (Cloudflare Worker)</label>
+                    <input id="rpgs-proxy-url" class="form-input mono" value="${esc(rs.proxyUrl || '')}" placeholder="https://your-worker.workers.dev (blank = direct)" />
+                  </div>
+                  <div class="form-field full">
+                    <label class="form-label" for="rpgs-token">RPG Sessions API Token (GM Browser Only)</label>
+                    <div class="flex-row" style="gap:4px;">
+                      <input id="rpgs-token" type="password" class="form-input mono" value="${esc(rs.token || '')}" placeholder="rpgs_live_..." autocomplete="off" />
+                      <button type="button" class="btn btn-xs" id="rpgs-toggle-token">Show</button>
+                    </div>
+                  </div>
+                  <div class="form-field full">
+                    <label class="form-label" for="rpgs-game-select">Table / Game</label>
+                    <div class="flex-row" style="gap:4px;">
+                      <select id="rpgs-game-select" class="form-input" style="flex:1;">${gameOptsHtml}</select>
+                      <button type="button" class="btn btn-xs btn-cyan" id="rpgs-load-games">Load Tables</button>
+                    </div>
+                  </div>
+                  <div class="form-field">
+                    <label class="form-label" for="rpgs-game-id">Game UUID (auto-filled)</label>
+                    <input id="rpgs-game-id" class="form-input mono" value="${esc(rs.gameId || '')}" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
+                  </div>
+                  <div class="form-field">
+                    <label class="form-label" for="rpgs-poll-sec">Poll Interval (Adventurer-safe)</label>
+                    <select id="rpgs-poll-sec" class="form-input">
+                      ${[[5, 'Every 5s'], [10, 'Every 10s (Recommended)'], [15, 'Every 15s'], [30, 'Every 30s'], [0, 'Manual only']].map(([v, label]) =>
+                        `<option value="${v}" ${Number(rs.pollIntervalSec) === v ? 'selected' : ''}>${label}</option>`
+                      ).join('')}
+                    </select>
+                  </div>
+                </div>
+                <div class="flex-row wrap" style="gap:6px;">
+                  <button type="button" class="btn btn-sm btn-gold" id="rpgs-connect">Connect &amp; Pull Story Points</button>
+                  ${rs.connected ? `<button type="button" class="btn btn-sm btn-cyan" id="rpgs-sync-now">Sync Now ↻</button>` : ''}
+                  ${rs.connected ? `<button type="button" class="btn btn-sm btn-danger" id="rpgs-disconnect">Disconnect</button>` : ''}
+                </div>
+                <div class="muted" style="font-size:9.8px;">
+                  Need the ~5 min free proxy? See <strong>RPGSESSIONS_SETUP.md</strong>. Your token stays strictly in this browser's localStorage — never sent to Firebase or Players. Initial connect pulls RPG Sessions as the source of truth; polls pause automatically when this tab is hidden.
+                </div>
+              </div>
+            </details>
+          `;
+        })()}
       `;
 
       const randomToken = (len) => {
@@ -1662,6 +1773,121 @@
           renderAll();
           renderSyncModal(body);
         });
+      }
+
+      // RPG Sessions Story Point Sync handlers
+      if (window.BELLUM_RPGS) {
+        const rpgsProxyEl = body.querySelector('#rpgs-proxy-url');
+        const rpgsTokenEl = body.querySelector('#rpgs-token');
+        const rpgsToggleTok = body.querySelector('#rpgs-toggle-token');
+        const rpgsSelEl = body.querySelector('#rpgs-game-select');
+        const rpgsIdEl = body.querySelector('#rpgs-game-id');
+        const rpgsPollEl = body.querySelector('#rpgs-poll-sec');
+        const rpgsLoadBtn = body.querySelector('#rpgs-load-games');
+        const rpgsConnectBtn = body.querySelector('#rpgs-connect');
+        const rpgsSyncNowBtn = body.querySelector('#rpgs-sync-now');
+        const rpgsDiscBtn = body.querySelector('#rpgs-disconnect');
+
+        const persistRpgsFields = () => {
+          const gId = rpgsIdEl ? rpgsIdEl.value.trim() : '';
+          const games = window.BELLUM_RPGS.getStatus().cachedGames || [];
+          const found = games.find(g => g.id === gId);
+          window.BELLUM_RPGS.savePartialConfig({
+            proxyUrl: rpgsProxyEl ? rpgsProxyEl.value.trim() : '',
+            token: rpgsTokenEl ? rpgsTokenEl.value.trim() : '',
+            gameId: gId,
+            gameName: found ? found.name : (window.BELLUM_RPGS.getConfig().gameId === gId ? window.BELLUM_RPGS.getConfig().gameName : ''),
+            pollIntervalSec: rpgsPollEl ? Number(rpgsPollEl.value) : 10
+          });
+        };
+
+        if (rpgsToggleTok && rpgsTokenEl) {
+          rpgsToggleTok.addEventListener('click', () => {
+            const hide = rpgsTokenEl.type === 'text';
+            rpgsTokenEl.type = hide ? 'password' : 'text';
+            rpgsToggleTok.textContent = hide ? 'Show' : 'Hide';
+          });
+        }
+        if (rpgsSelEl && rpgsIdEl) {
+          rpgsSelEl.addEventListener('change', () => {
+            if (rpgsSelEl.value) rpgsIdEl.value = rpgsSelEl.value;
+            persistRpgsFields();
+          });
+        }
+        if (rpgsIdEl && rpgsSelEl) {
+          rpgsIdEl.addEventListener('input', () => {
+            const v = rpgsIdEl.value.trim();
+            if ([...rpgsSelEl.options].some(o => o.value === v)) rpgsSelEl.value = v;
+            else rpgsSelEl.value = '';
+          });
+        }
+        if (rpgsPollEl) {
+          rpgsPollEl.addEventListener('change', () => persistRpgsFields());
+        }
+        if (rpgsLoadBtn) {
+          rpgsLoadBtn.addEventListener('click', async () => {
+            persistRpgsFields();
+            rpgsLoadBtn.disabled = true;
+            rpgsLoadBtn.textContent = 'Loading...';
+            const res = await window.BELLUM_RPGS.fetchAccountAndGames({
+              proxyUrl: rpgsProxyEl.value.trim(),
+              token: rpgsTokenEl.value.trim()
+            });
+            if (res.ok) {
+              if (!rpgsIdEl.value.trim() && res.games.length === 1) {
+                window.BELLUM_RPGS.savePartialConfig({ gameId: res.games[0].id, gameName: res.games[0].name });
+              }
+              toast(`Loaded ${res.games.length} active table${res.games.length === 1 ? '' : 's'} from RPG Sessions.`, res.warning ? 'warn' : 'cyan');
+            } else {
+              toast(res.error || 'Could not load RPG Sessions tables.', 'warn');
+            }
+            renderSyncModal(body);
+          });
+        }
+        if (rpgsConnectBtn) {
+          rpgsConnectBtn.addEventListener('click', async () => {
+            const gId = rpgsIdEl.value.trim();
+            const games = window.BELLUM_RPGS.getStatus().cachedGames || [];
+            const found = games.find(g => g.id === gId);
+            rpgsConnectBtn.disabled = true;
+            rpgsConnectBtn.textContent = 'Connecting...';
+            const res = await window.BELLUM_RPGS.connect({
+              proxyUrl: rpgsProxyEl.value.trim(),
+              token: rpgsTokenEl.value.trim(),
+              gameId: gId,
+              gameName: found ? found.name : (window.BELLUM_RPGS.getConfig().gameId === gId ? window.BELLUM_RPGS.getConfig().gameName : ''),
+              pollIntervalSec: Number(rpgsPollEl.value)
+            });
+            if (res.ok) {
+              toast(`RPG Sessions connected! Story Points set to Players: ${res.pool.lightSide} · GM: ${res.pool.darkSide}.`, 'cyan');
+            } else {
+              toast(res.error || 'Could not connect to RPG Sessions.', 'warn');
+            }
+            renderStoryPoints();
+            renderSyncModal(body);
+          });
+        }
+        if (rpgsSyncNowBtn) {
+          rpgsSyncNowBtn.addEventListener('click', async () => {
+            rpgsSyncNowBtn.disabled = true;
+            const res = await window.BELLUM_RPGS.pollOnce({ force: true });
+            if (res.ok) {
+              toast(res.changed ? 'Pulled latest Story Points from RPG Sessions.' : 'Story Points already in sync with RPG Sessions.', 'cyan');
+            } else if (!res.skipped) {
+              toast(res.error || 'Sync failed.', 'warn');
+            }
+            renderStoryPoints();
+            renderSyncModal(body);
+          });
+        }
+        if (rpgsDiscBtn) {
+          rpgsDiscBtn.addEventListener('click', () => {
+            window.BELLUM_RPGS.disconnect({ clearAutoConnect: true });
+            toast('Disconnected RPG Sessions Story Point sync.', 'warn');
+            renderStoryPoints();
+            renderSyncModal(body);
+          });
+        }
       }
     }
 
@@ -2029,7 +2255,7 @@
   }
 
   function ensureStoryPoints() {
-    if (!Array.isArray(state.storyPoints) || state.storyPoints.length === 0) {
+    if (!Array.isArray(state.storyPoints)) {
       state.storyPoints = ['player', 'gm', 'gm', 'gm', 'gm'];
     }
   }
@@ -3190,24 +3416,43 @@
     const vuilLogo = D.FACTION_LOGOS?.vuilraith || '';
     const mahactLogo = D.FACTION_LOGOS?.mahact || '';
 
-    const tokensHtml = state.storyPoints.map((side, idx) => {
-      const isPlayer = side === 'player';
-      const tip = isPlayer
-        ? `Story Point #${idx + 1} (Player / Allied side) — click to flip to GM side`
-        : `Story Point #${idx + 1} (GM / Vuil'raith & Mahact side) — click to flip to Player side`;
-      return `
-        <button type="button" class="sp-token ${isPlayer ? 'player' : 'gm'}" data-sp-flip="${idx}" title="${esc(tip)}" aria-label="${esc(tip)}">
-          ${isPlayer
-            ? `<img class="sp-token-img" src="${alliedLogo}" alt="Player Story Point" />`
-            : `<img class="sp-token-img sp-half-left" src="${vuilLogo}" alt="Vuil'raith half" />
-               <img class="sp-token-img sp-half-right" src="${mahactLogo}" alt="Mahact half" />
-               <span class="sp-divider-line" aria-hidden="true"></span>`}
-        </button>`;
-    }).join('');
+    const tokensHtml = counts.total === 0
+      ? `<span class="muted" style="font-size:10px;">Pool empty (0)</span>`
+      : state.storyPoints.map((side, idx) => {
+          const isPlayer = side === 'player';
+          const tip = isPlayer
+            ? `Story Point #${idx + 1} (Player / Allied side) — click to flip to GM side`
+            : `Story Point #${idx + 1} (GM / Vuil'raith & Mahact side) — click to flip to Player side`;
+          return `
+            <button type="button" class="sp-token ${isPlayer ? 'player' : 'gm'}" data-sp-flip="${idx}" title="${esc(tip)}" aria-label="${esc(tip)}">
+              ${isPlayer
+                ? `<img class="sp-token-img" src="${alliedLogo}" alt="Player Story Point" />`
+                : `<img class="sp-token-img sp-half-left" src="${vuilLogo}" alt="Vuil'raith half" />
+                   <img class="sp-token-img sp-half-right" src="${mahactLogo}" alt="Mahact half" />
+                   <span class="sp-divider-line" aria-hidden="true"></span>`}
+            </button>`;
+        }).join('');
+
+    const rpgsSt = (hasGmAuthority() && window.BELLUM_RPGS) ? window.BELLUM_RPGS.getStatus() : null;
+    const showRpgsBadge = Boolean(rpgsSt && (rpgsSt.connected || rpgsSt.error));
+    let rpgsBadgeHtml = '';
+    if (showRpgsBadge) {
+      const rl = rpgsSt.rateLimit || {};
+      const badgeCls = rpgsSt.connected ? (rpgsSt.throttled ? 'throttled' : 'connected') : 'error';
+      const quotaTip = rl.limit != null && rl.remaining != null ? ` · Quota ${rl.remaining}/${rl.limit}` : '';
+      const tip = rpgsSt.connected
+        ? `RPG Sessions synced (${rpgsSt.gameName || rpgsSt.gameId})${quotaTip} — click to configure`
+        : `RPG Sessions sync error: ${rpgsSt.error} — click to configure`;
+      rpgsBadgeHtml = `
+        <span class="sp-rpgs-wrap">
+          <button type="button" class="sp-rpgs-badge ${badgeCls}" id="sp-rpgs-status" title="${esc(tip)}">RPGS</button>
+          ${rpgsSt.connected ? `<button type="button" class="btn btn-xs sp-rpgs-sync-btn" id="sp-rpgs-pull" title="Sync Story Points from RPG Sessions now">↻</button>` : ''}
+        </span>`;
+    }
 
     bar.innerHTML = `
       <div class="sp-meta">
-        <span class="sp-title">Story Points</span>
+        <span class="sp-title">Story Points${rpgsBadgeHtml}</span>
         <span class="sp-counts">
           <span class="sp-count-player">Players: ${counts.player}</span>
           <span class="muted">·</span>
@@ -3218,10 +3463,28 @@
         ${tokensHtml}
         ${isGM() ? `
           <div class="sp-gm-controls">
-            <button type="button" class="btn btn-xs" id="sp-remove-btn" ${counts.total <= 1 ? 'disabled' : ''} title="Decrease total Story Points (GM)">−</button>
+            <button type="button" class="btn btn-xs" id="sp-remove-btn" ${counts.total <= 0 ? 'disabled' : ''} title="Decrease total Story Points (GM)">−</button>
             <button type="button" class="btn btn-xs" id="sp-add-btn" ${counts.total >= 15 ? 'disabled' : ''} title="Increase total Story Points (GM)">+</button>
           </div>` : ''}
       </div>`;
+
+    const rpgsStatusBtn = bar.querySelector('#sp-rpgs-status');
+    if (rpgsStatusBtn) {
+      rpgsStatusBtn.addEventListener('click', openMultiplayerModal);
+    }
+    const rpgsPullBtn = bar.querySelector('#sp-rpgs-pull');
+    if (rpgsPullBtn) {
+      rpgsPullBtn.addEventListener('click', async () => {
+        rpgsPullBtn.disabled = true;
+        const res = await window.BELLUM_RPGS.pollOnce({ force: true });
+        if (res.ok) {
+          toast(res.changed ? 'Pulled latest Story Points from RPG Sessions.' : 'Story Points already in sync.', 'cyan');
+        } else if (!res.skipped) {
+          toast(res.error || 'RPG Sessions sync failed.', 'warn');
+        }
+        renderStoryPoints();
+      });
+    }
 
     bar.querySelectorAll('[data-sp-flip]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -3249,7 +3512,7 @@
     const remBtn = bar.querySelector('#sp-remove-btn');
     if (remBtn) {
       remBtn.addEventListener('click', () => {
-        if (state.storyPoints.length <= 1) return;
+        if (state.storyPoints.length <= 0) return;
         const gmIdx = state.storyPoints.lastIndexOf('gm');
         if (gmIdx !== -1) state.storyPoints.splice(gmIdx, 1);
         else state.storyPoints.pop();
@@ -10983,6 +11246,15 @@
     ensureCharacterData();
     ensureInitiativeState();
     syncNemesisFogOfWar(true);
+    const initRpgsBridge = () => {
+      if (typeof window === 'undefined' || !window.BELLUM_RPGS) return;
+      window.BELLUM_RPGS.init({
+        getStoryPoints: () => state.storyPoints,
+        hasGmAuthority,
+        onRemotePool: applyRpgsStoryPoints,
+        onStatusChange: () => { renderStoryPoints(); }
+      });
+    };
     if (typeof window !== 'undefined' && window.BELLUM_SYNC) {
       window.BELLUM_SYNC.init({
         getState: () => state,
@@ -11004,7 +11276,9 @@
           updateSyncBannerUI();
           if (prev !== sessionRole) renderAll();
         }
-      });
+      }).finally(initRpgsBridge);
+    } else {
+      initRpgsBridge();
     }
     renderAll();
     requestAnimationFrame(() => applyMapZoom(computeFitZoom()));

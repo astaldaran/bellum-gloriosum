@@ -1,0 +1,114 @@
+/**
+ * Bellum Gloriosum v2.0 — Cloudflare Worker CORS Proxy for RPG Sessions API
+ *
+ * Free tier ($0/mo, 100k requests/day, no credit card required).
+ * See RPGSESSIONS_SETUP.md for the 5-minute paste-and-deploy instructions.
+ *
+ * Security:
+ * - Strictly allowlists browser Origins (update ALLOWED_ORIGINS if you fork).
+ * - Strictly allowlists only the 3 routes needed for Story Point sync:
+ *     GET  /api/v1/me
+ *     GET  /api/v1/games
+ *     GET  /api/v1/game/<uuid>/destiny-pool
+ *     POST /api/v1/game/<uuid>/destiny-pool
+ * - Exposes X-RateLimit-* and Retry-After headers so Bellum Gloriosum can
+ *   auto-pace polling to match your RPG Sessions Patreon tier (incl. Adventurer).
+ */
+
+const ALLOWED_ORIGINS = [
+  'https://astaldaran.github.io',
+  'http://localhost:8766',
+  'http://127.0.0.1:8766',
+  'http://localhost:8765',
+  'http://127.0.0.1:8765'
+];
+
+const UPSTREAM = 'https://app.rpgsessions.com';
+const UUID_DESTINY_RE = /^\/api\/v1\/game\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/destiny-pool$/i;
+
+function isAllowedRoute(method, pathname) {
+  if (pathname === '/api/v1/me' && method === 'GET') return true;
+  if (pathname === '/api/v1/games' && method === 'GET') return true;
+  if (UUID_DESTINY_RE.test(pathname) && (method === 'GET' || method === 'POST')) return true;
+  return false;
+}
+
+function buildCorsHeaders(origin) {
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Expose-Headers': 'X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin'
+  };
+}
+
+export default {
+  async fetch(request, env) {
+    const origin = request.headers.get('Origin') || '';
+    if (!ALLOWED_ORIGINS.includes(origin)) {
+      return new Response(JSON.stringify({ error: 'Origin not allowed' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+
+    const corsHeaders = buildCorsHeaders(origin);
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
+
+    const url = new URL(request.url);
+    if (!isAllowedRoute(request.method, url.pathname)) {
+      return new Response(JSON.stringify({ error: 'Route or method not allowed by proxy' }), {
+        status: 403,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      });
+    }
+
+    // Forward caller's Bearer token, or optionally fall back to a Worker secret (env.RPGS_API_TOKEN)
+    const authHeader = request.headers.get('Authorization')
+      || (env && env.RPGS_API_TOKEN ? `Bearer ${env.RPGS_API_TOKEN}` : '');
+
+    if (!authHeader) {
+      return new Response(JSON.stringify({ error: 'Missing Authorization header' }), {
+        status: 401,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      });
+    }
+
+    const upstreamHeaders = new Headers({
+      Authorization: authHeader,
+      Accept: 'application/json'
+    });
+    const fetchInit = {
+      method: request.method,
+      headers: upstreamHeaders
+    };
+    if (request.method === 'POST') {
+      upstreamHeaders.set('Content-Type', 'application/json');
+      fetchInit.body = await request.text();
+    }
+
+    const upstreamResp = await fetch(`${UPSTREAM}${url.pathname}${url.search}`, fetchInit);
+    const respHeaders = new Headers(corsHeaders);
+    const passthrough = [
+      'Content-Type',
+      'X-RateLimit-Limit',
+      'X-RateLimit-Remaining',
+      'X-RateLimit-Reset',
+      'Retry-After'
+    ];
+    for (const h of passthrough) {
+      const val = upstreamResp.headers.get(h);
+      if (val != null) respHeaders.set(h, val);
+    }
+
+    return new Response(await upstreamResp.arrayBuffer(), {
+      status: upstreamResp.status,
+      headers: respHeaders
+    });
+  }
+};
