@@ -5635,8 +5635,13 @@
     el('modal-backdrop').classList.add('hidden');
     el('modal-backdrop').classList.remove('docked-right');
     selectedSectorId = null;
-    highlightedSectors = new Set();
-    highlightedRegionSectors = new Set();
+    if (!isGM() && remoteLiveResolution && liveResFollowMap) {
+      highlightedRegionSectors = new Set(remoteLiveResolution.regionSectors || []);
+      highlightedSectors = new Set(remoteLiveResolution.selectedSectors || []);
+    } else {
+      highlightedSectors = new Set();
+      highlightedRegionSectors = new Set();
+    }
     hoveredSectorId = null;
     renderHexMap();
   }
@@ -9387,7 +9392,6 @@
     function renderStep() {
       const cur = steps[stepIdx];
       const reg = getRegion(cur.regionId);
-      emitWizardLive('wizard');
       const stepBar = steps.map((st, i) => `
         <span class="phase-step-chip ${i === stepIdx ? 'active' : ''} ${st.done ? 'done' : ''} ${st.crisisPoint ? 'crisis' : ''}">
           ${esc(st.regionId)} · ${st.crisisPoint ? '⚡ Crisis' : (st.type === 'contested' ? 'Combat' : 'Unopposed')}${st.spentTriumphForCapture ? ' ★' : ''}
@@ -9413,6 +9417,7 @@
         const enemyModActive = pTemp.enemyQualityOverride != null || pTemp.enemySetbackAdd > 0 || pTemp.enemyBoostRemove > 0 || pTemp.enemyFailureBonus > 0;
 
         syncHighlights();
+        emitWizardLive('wizard');
         openModal({
           title: `Phase ${pNum} — ${reg.id}: Contested`,
           dockedRight: true,
@@ -10027,6 +10032,7 @@
           candidates.slice(0, 2).forEach(sid => selectedSectors.add(sid));
         }
         syncHighlights();
+        emitWizardLive('wizard');
         openModal({
           title: `Phase ${pNum} — ${reg.id}: Unopposed`,
           dockedRight: true,
