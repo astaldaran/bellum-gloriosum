@@ -1244,6 +1244,150 @@
     }
   }
 
+  function isRpgsReady() {
+    return Boolean(hasGmAuthority() && typeof window !== 'undefined' && window.BELLUM_RPGS && window.BELLUM_RPGS.isConnected());
+  }
+
+  async function postToRpgsChat(markdown, { label = 'update', isAuto = false, multiChunk = false } = {}) {
+    if (!isRpgsReady()) return { ok: false, skipped: true };
+    if (isAuto && window.BELLUM_RPGS.getConfig().autoPostChat === false) {
+      return { ok: false, skipped: true };
+    }
+    const res = multiChunk
+      ? await window.BELLUM_RPGS.postChatChunks({ text: markdown })
+      : await window.BELLUM_RPGS.postChatMessage({ text: markdown });
+    if (res.ok) {
+      const extra = res.total && res.total > 1 ? ` (${res.posted} messages)` : '';
+      toast(`Posted ${label} to RPG Sessions${extra}!`, 'cyan');
+    } else if (!res.skipped) {
+      toast(`Could not post ${label} to RPG Sessions: ${res.error || 'Error'}`, 'warn');
+    }
+    return res;
+  }
+
+  function formatCrisisDeclaredMarkdown(cp) {
+    if (!cp) return '';
+    const regName = getRegion(cp.regionId)?.name || cp.regionName || cp.regionId;
+    const initLabel = D.FACTIONS[cp.initiatedBy]?.name || cp.initiatedBy || 'Unknown';
+    const pendingSecs = Array.isArray(cp.pendingSectors) ? cp.pendingSectors : [];
+    const fb = pendingSecs.length && cp.pendingWinner
+      ? `${pendingSecs.join(', ')} → ${D.FACTIONS[cp.pendingWinner]?.short || cp.pendingWinner}`
+      : 'None selected';
+    const lines = [
+      `## ⚡ Crisis Point Declared — ${cp.regionId}: ${regName}`,
+      `- **Initiated by:** ${initLabel} (S${cp.session} · P${cp.phaseNum} · Day ${cp.day})`,
+      `- **Fallback if failed:** ${fb}`,
+      cp.description ? `- **Stakes:** ${cp.description}` : '- _Territory control in this region is frozen until resolved._'
+    ];
+    return lines.join('\n');
+  }
+
+  function formatCrisisResolvedMarkdown(cp) {
+    if (!cp) return '';
+    const regName = getRegion(cp.regionId)?.name || cp.regionName || cp.regionId;
+    const lines = [
+      `## ⚡ Crisis Point Resolved — ${cp.regionId}: ${regName}`,
+      `- **Result:** ${cp.territoryOutcome || 'Resolved'}`,
+      cp.description ? `- **Description:** ${cp.description}` : '',
+      cp.outcomeNote ? `- **Outcome Note:** ${cp.outcomeNote}` : ''
+    ].filter(Boolean);
+    return lines.join('\n');
+  }
+
+  function formatPhaseSummaryMarkdown(pNum, stepSummaries = [], dayInfoText = '', arrivedNames = []) {
+    const curS = Number(state.meta.session) || 39;
+    const lines = [
+      `## ⚔ Phase ${pNum} Resolution Complete (Session ${curS})`,
+      dayInfoText ? dayInfoText : `Clock: Day ${state.meta.currentDay}`
+    ];
+    if (Array.isArray(arrivedNames) && arrivedNames.length) {
+      lines.push(`**Arrivals:** ${arrivedNames.join(', ')}`);
+    }
+    if (Array.isArray(stepSummaries) && stepSummaries.length) {
+      lines.push('');
+      stepSummaries.forEach(ss => {
+        const regName = getRegion(ss.regionId)?.name || ss.regionId;
+        if (ss.crisisPoint) {
+          const initShort = D.FACTIONS[ss.crisisInitiatedBy]?.short || ss.crisisInitiatedBy || '';
+          lines.push(`- **${ss.regionId} (${regName}):** ⚡ Crisis Point declared${initShort ? ` by ${initShort}` : ''} (territory frozen)`);
+        } else if (ss.type === 'unopposed') {
+          const facShort = D.FACTIONS[ss.winner]?.short || ss.winner || '';
+          lines.push(`- **${ss.regionId} (${regName}):** Unopposed — ${ss.flippedIds?.length ? `${ss.flippedIds.join(', ')} → ${facShort}` : 'no sectors flipped'}`);
+        } else {
+          const winShort = D.FACTIONS[ss.winner]?.short || ss.winner || '';
+          const flipTxt = ss.flippedIds?.length ? ` · Captured: ${ss.flippedIds.join(', ')} → ${winShort}` : '';
+          lines.push(`- **${ss.regionId} (${regName}):** Winner **${winShort}**${flipTxt}`);
+        }
+      });
+    }
+    const counts = getStoryPointCounts();
+    lines.push('', `*Story Points: Players ${counts.player} · GM ${counts.gm}*`);
+    return lines.join('\n');
+  }
+
+  function renderCharAvatarHtml(ch, kind = 'pc', sizePx = 16) {
+    const isPc = kind === 'pc';
+    const isVuil = !isPc && ch?.faction === 'vuilraith';
+    const fallbackHtml = isPc
+      ? `<span class="pc-dot" style="background:${esc(ch.color || '#38BDF8')};width:${sizePx}px;height:${sizePx}px;font-size:${Math.max(7, Math.round(sizePx * 0.48))}px;flex-shrink:0;">${esc(ch.abbr || '')}</span>`
+      : `<span class="nemesis-diamond" style="background:${esc(ch.color || '#EF4444')};width:${Math.max(12, sizePx - 2)}px;height:${Math.max(12, sizePx - 2)}px;"><span>${esc(ch.abbr || '')}</span></span>`;
+    if (!ch?.portraitUrl) return fallbackHtml;
+    const cls = isPc ? 'char-avatar pc' : `char-avatar nemesis ${isVuil ? 'vuilraith' : 'mahact'}`;
+    return `<img class="${cls}" src="${esc(ch.portraitUrl)}" alt="${esc(ch.name || '')}" style="width:${sizePx}px;height:${sizePx}px;" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline-flex';" /><span style="display:none;align-items:center;justify-content:center;">${fallbackHtml}</span>`;
+  }
+
+  function applyMappedSheetToChar(ch, mapped) {
+    if (!ch || !mapped) return false;
+    ch.portraitUrl = mapped.portraitUrl || ch.portraitUrl || '';
+    ch.leadershipRanks = Math.max(0, Math.min(5, Math.round(Number(mapped.leadershipRanks) || 0)));
+    ch.criticalInjuries = Math.max(0, Math.round(Number(mapped.criticalInjuries) || 0));
+    ch.rpgsCritNames = Array.isArray(mapped.critNames) ? mapped.critNames : [];
+    ch.rpgsVitals = {
+      wounds: mapped.wounds || null,
+      strain: mapped.strain || null
+    };
+    ch.talents = { ...(mapped.talents || {}) };
+    ch.rpgsLastSyncAt = new Date().toISOString();
+    return true;
+  }
+
+  async function syncAllLinkedCharactersFromRpgs({ quiet = false } = {}) {
+    if (!isRpgsReady()) {
+      if (!quiet) toast('Connect RPG Sessions first to sync character sheets.', 'warn');
+      return { ok: false, updated: 0, errors: 0 };
+    }
+    const targets = [
+      ...(state.pcs || []).filter(p => p.rpgsCharId),
+      ...(state.nemeses || []).filter(n => n.rpgsCharId)
+    ];
+    if (targets.length === 0) {
+      if (!quiet) toast('No PCs or Nemeses are linked to RPG Sessions sheets yet (click ⚙ on a character).', 'cyan');
+      return { ok: true, updated: 0, errors: 0 };
+    }
+    let updated = 0;
+    let errors = 0;
+    for (const ch of targets) {
+      const res = await window.BELLUM_RPGS.fetchCharacterDetail(ch.rpgsCharId);
+      if (!res.ok || !res.character) {
+        errors += 1;
+        continue;
+      }
+      const mapped = window.BELLUM_RPGS.mapCharacterSheetToBellum(res.character, D.MASS_COMBAT_TALENTS);
+      if (mapped && applyMappedSheetToChar(ch, mapped)) updated += 1;
+    }
+    if (updated > 0) {
+      saveState();
+      renderAll();
+    }
+    if (!quiet) {
+      toast(
+        `Synced ${updated} linked character sheet${updated === 1 ? '' : 's'} from RPG Sessions${errors ? ` (${errors} failed)` : ''}.`,
+        errors ? 'warn' : 'cyan'
+      );
+    }
+    return { ok: errors === 0, updated, errors };
+  }
+
   function broadcastLiveResolution(payloadOrNull) {
     if (!hasGmAuthority() || !window.BELLUM_SYNC) return;
     window.BELLUM_SYNC.publishLiveResolution(payloadOrNull);
@@ -1318,8 +1462,9 @@
         </div>
         <div class="net-summary-bar ${res.succeeded ? 'win' : 'lose'}">
           <div>
-            <div style="font-size:9.5px;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-muted);font-weight:700;">Net Result — ${res.succeeded ? 'Success' : 'Failure'}</div>
+            <div style="font-size:9.5px;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-muted);font-weight:700;">Net Result — ${res.succeeded ? 'Success' : 'Failure'}${res.source === 'rpgsessions' ? `<span class="rpgs-roll-origin-pill">RPG Sessions</span>` : ''}</div>
             <div class="flex-row wrap" style="margin-top:3px;">${formatNetResultBadges(res)}</div>
+            ${res.rpgsResultText ? `<div class="muted" style="font-size:9.2px;margin-top:2px;">${esc(res.rpgsResultText)}</div>` : ''}
           </div>
           <div class="muted mono" style="font-size:9.5px;text-align:right;">Raw: ${res.raw?.s || 0}S ${res.raw?.tr || 0}Tr / ${res.raw?.f || 0}F ${res.raw?.de || 0}De<br/>${res.raw?.a || 0}A / ${res.raw?.t || 0}T</div>
         </div>` : `<div class="info-callout">GM is preparing the dice pool — waiting for the roll...</div>`;
@@ -1624,11 +1769,18 @@
             ...(!hasSavedInList && rs.gameId ? [`<option value="${esc(rs.gameId)}" selected>${esc(rs.gameName ? `${rs.gameName} (${rs.gameId.slice(0, 8)}…)` : rs.gameId)}</option>`] : []),
             ...games.map(g => `<option value="${esc(g.id)}" ${g.id === rs.gameId ? 'selected' : ''}>${esc(g.name)}${g.isGameMaster ? ' ★GM' : ''}</option>`)
           ].join('');
+          const channels = Array.isArray(rs.cachedChannels) ? rs.cachedChannels : [];
+          const hasChanInList = channels.some(ch => ch.id === rs.channelId);
+          const chanOptsHtml = [
+            `<option value="">General (Default)</option>`,
+            ...(!hasChanInList && rs.channelId ? [`<option value="${esc(rs.channelId)}" selected>${esc(rs.channelName || rs.channelId.slice(0, 8))}</option>`] : []),
+            ...channels.map(ch => `<option value="${esc(ch.id)}" ${ch.id === rs.channelId ? 'selected' : ''}>${esc(ch.name)}</option>`)
+          ].join('');
           const openAttr = (rs.connected || rs.error || rs.proxyUrl || rs.token) ? 'open' : '';
           return `
             <details class="rpgs-details" id="rpgs-details" ${openAttr}>
               <summary class="rpgs-summary">
-                <span class="rpgs-summary-label">RPG Sessions Story Point Sync</span>
+                <span class="rpgs-summary-label">RPG Sessions Integration</span>
                 <span class="rpgs-status-pill ${pillCls}">${esc(pillText)}</span>
               </summary>
               <div class="rpgs-body">
@@ -1668,14 +1820,28 @@
                       ).join('')}
                     </select>
                   </div>
+                  ${rs.connected ? `
+                    <div class="form-field full">
+                      <label class="form-label" for="rpgs-channel-select">Chat &amp; Roll Channel</label>
+                      <div class="flex-row" style="gap:4px;">
+                        <select id="rpgs-channel-select" class="form-input" style="flex:1;">${chanOptsHtml}</select>
+                        <button type="button" class="btn btn-xs" id="rpgs-refresh-meta" title="Refresh channels &amp; character roster from RPG Sessions">↻</button>
+                      </div>
+                    </div>` : ''}
+                </div>
+                <div class="rpgs-opt-list">
+                  <label class="rpgs-opt-item"><input type="checkbox" id="rpgs-opt-roll" ${rs.rollInRpgs !== false ? 'checked' : ''} /><span>Roll Mass Combat &amp; Dice in RPG Sessions by default</span></label>
+                  <label class="rpgs-opt-item"><input type="checkbox" id="rpgs-opt-autopost" ${rs.autoPostChat !== false ? 'checked' : ''} /><span>Auto-post Phase Summaries &amp; Crisis Points to RPG Sessions chat</span></label>
+                  <label class="rpgs-opt-item"><input type="checkbox" id="rpgs-opt-autosync" ${rs.autoSyncSheets !== false ? 'checked' : ''} /><span>Auto-sync linked PC/Nemesis sheets on connect</span></label>
                 </div>
                 <div class="flex-row wrap" style="gap:6px;">
                   <button type="button" class="btn btn-sm btn-gold" id="rpgs-connect">Connect &amp; Pull Story Points</button>
                   ${rs.connected ? `<button type="button" class="btn btn-sm btn-cyan" id="rpgs-sync-now">Sync Now ↻</button>` : ''}
+                  ${rs.connected ? `<button type="button" class="btn btn-sm btn-cyan" id="rpgs-sync-sheets">Sync Linked Sheets ↻</button>` : ''}
                   ${rs.connected ? `<button type="button" class="btn btn-sm btn-danger" id="rpgs-disconnect">Disconnect</button>` : ''}
                 </div>
                 <div class="muted" style="font-size:9.8px;">
-                  Need the ~5 min free proxy? See <strong>RPGSESSIONS_SETUP.md</strong>. Your token stays strictly in this browser's localStorage — never sent to Firebase or Players. Initial connect pulls RPG Sessions as the source of truth; polls pause automatically when this tab is hidden.
+                  Need the ~5 min free proxy? See <strong>RPGSESSIONS_SETUP.md</strong>. Your token stays strictly in this browser's localStorage — never sent to Firebase or Players. Hidden Fog-of-War Nemeses are always redacted from public chat posts.
                 </div>
               </div>
             </details>
@@ -1883,8 +2049,50 @@
         if (rpgsDiscBtn) {
           rpgsDiscBtn.addEventListener('click', () => {
             window.BELLUM_RPGS.disconnect({ clearAutoConnect: true });
-            toast('Disconnected RPG Sessions Story Point sync.', 'warn');
+            toast('Disconnected RPG Sessions integration.', 'warn');
             renderStoryPoints();
+            renderSyncModal(body);
+          });
+        }
+        const rpgsChanSel = body.querySelector('#rpgs-channel-select');
+        if (rpgsChanSel) {
+          rpgsChanSel.addEventListener('change', () => {
+            const chans = window.BELLUM_RPGS.getStatus().cachedChannels || [];
+            const found = chans.find(ch => ch.id === rpgsChanSel.value);
+            window.BELLUM_RPGS.savePartialConfig({
+              channelId: rpgsChanSel.value,
+              channelName: found ? found.name : ''
+            });
+          });
+        }
+        const rpgsRefreshMetaBtn = body.querySelector('#rpgs-refresh-meta');
+        if (rpgsRefreshMetaBtn) {
+          rpgsRefreshMetaBtn.addEventListener('click', async () => {
+            rpgsRefreshMetaBtn.disabled = true;
+            const [chRes, rRes] = await Promise.all([
+              window.BELLUM_RPGS.fetchChannels(),
+              window.BELLUM_RPGS.fetchRoster()
+            ]);
+            if (chRes.ok && rRes.ok) {
+              toast(`Refreshed ${chRes.channels.length} channel(s) & ${rRes.roster.length} character(s).`, 'cyan');
+            } else {
+              toast(chRes.error || rRes.error || 'Could not refresh RPG Sessions metadata.', 'warn');
+            }
+            renderSyncModal(body);
+          });
+        }
+        const rpgsOptRoll = body.querySelector('#rpgs-opt-roll');
+        if (rpgsOptRoll) rpgsOptRoll.addEventListener('change', () => window.BELLUM_RPGS.savePartialConfig({ rollInRpgs: rpgsOptRoll.checked }));
+        const rpgsOptAutoPost = body.querySelector('#rpgs-opt-autopost');
+        if (rpgsOptAutoPost) rpgsOptAutoPost.addEventListener('change', () => window.BELLUM_RPGS.savePartialConfig({ autoPostChat: rpgsOptAutoPost.checked }));
+        const rpgsOptAutoSync = body.querySelector('#rpgs-opt-autosync');
+        if (rpgsOptAutoSync) rpgsOptAutoSync.addEventListener('change', () => window.BELLUM_RPGS.savePartialConfig({ autoSyncSheets: rpgsOptAutoSync.checked }));
+        const rpgsSyncSheetsBtn = body.querySelector('#rpgs-sync-sheets');
+        if (rpgsSyncSheetsBtn) {
+          rpgsSyncSheetsBtn.addEventListener('click', async () => {
+            rpgsSyncSheetsBtn.disabled = true;
+            rpgsSyncSheetsBtn.textContent = 'Syncing...';
+            await syncAllLinkedCharactersFromRpgs({ quiet: false });
             renderSyncModal(body);
           });
         }
@@ -2049,7 +2257,10 @@
                       curOutcome === 'fail_normal' ? `Applies fallback battle result: <strong>${esc(fallbackText)}</strong>.` :
                       `No automatic territory or fleet changes will occur.`}
                   </span>
-                  <button type="button" class="btn btn-sm btn-crisis-resolve" data-crisis-resolve="${esc(cp.id)}">⚡ Resolve Crisis Point</button>
+                  <div class="flex-row" style="gap:6px;">
+                    ${isRpgsReady() ? `<button type="button" class="btn btn-xs btn-cyan" data-crisis-post="${esc(cp.id)}">Post to RPGS</button>` : ''}
+                    <button type="button" class="btn btn-sm btn-crisis-resolve" data-crisis-resolve="${esc(cp.id)}">⚡ Resolve Crisis Point</button>
+                  </div>
                 </div>` : `
                 <div class="crisis-player-note">Awaiting GM resolution before the next Mass Combat phase can begin.</div>`}
             </div>`;
@@ -2081,6 +2292,17 @@
       sel.addEventListener('change', () => {
         const cp = ensureCrisisPoints().find(x => x.id === sel.dataset.crisisElim);
         if (cp) { cp.pendingElimTarget = sel.value; saveState(); }
+      });
+    });
+    panel.querySelectorAll('[data-crisis-post]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const cp = ensureCrisisPoints().find(x => x.id === btn.dataset.crisisPost);
+        if (!cp) return;
+        const descTa = panel.querySelector(`[data-crisis-desc="${cp.id}"]`);
+        if (descTa) { cp.description = descTa.value.trim(); saveState(); }
+        btn.disabled = true;
+        await postToRpgsChat(formatCrisisDeclaredMarkdown(cp), { label: `Crisis Point (${cp.regionId})`, isAuto: false });
+        btn.disabled = false;
       });
     });
     panel.querySelectorAll('[data-crisis-resolve]').forEach(btn => {
@@ -2174,6 +2396,7 @@
 
         addLog(`⚡ CRISIS RESOLVED in ${cp.regionId} (${reg?.name || cp.regionName}): ${controlMsg}${cp.description ? ` Description: ${cp.description}` : ''}${cp.outcomeNote ? ` Outcome: ${cp.outcomeNote}` : ''}`);
         toast(`Crisis Point in ${cp.regionId} resolved!`, 'gold');
+        postToRpgsChat(formatCrisisResolvedMarkdown(cp), { label: `Crisis Resolution (${cp.regionId})`, isAuto: true });
         saveState();
         renderAll();
         if (eliminatedFleets.length) {
@@ -3578,7 +3801,7 @@
       const talCount = Object.values(p.talents || {}).filter(v => Number(v) > 0).length;
       spotlightHtml = `
         <span class="init-actor-pill pc" data-init-sec="${esc(p.sector)}" title="Hover to highlight ${esc(p.sector)} · Click to open sector">
-          <span class="pc-dot" style="background:${esc(p.color)};width:16px;height:16px;font-size:8px;">${esc(p.abbr)}</span>
+          ${renderCharAvatarHtml(p, 'pc', 16)}
           <strong>${esc(p.name)}</strong>
           <span class="pc-sector">${esc(p.sector)}</span>
           ${p.leadershipRanks ? `<span class="pc-stat-tag">L${p.leadershipRanks}</span>` : ''}
@@ -3590,7 +3813,7 @@
       activeLabel = isHiddenNem ? 'GM Move' : n.name;
       spotlightHtml = `
         <span class="init-actor-pill nemesis ${isVuil ? 'vuilraith' : 'mahact'}" data-init-sec="${esc(n.sector)}" title="Hover to highlight ${esc(n.sector)} · Click to open sector">
-          <span class="nemesis-diamond" style="background:${esc(n.color)};width:14px;height:14px;"><span>${esc(n.abbr)}</span></span>
+          ${renderCharAvatarHtml(n, 'nemesis', 16)}
           <strong>${esc(n.name)}</strong>
           <span class="pc-sector">${esc(n.sector)}</span>
           ${isHiddenNem ? `<span class="nemesis-hidden-tag" title="Hidden from Player View — players see 'GM Move'">Hidden · "GM Move"</span>` : ''}
@@ -3773,9 +3996,7 @@
             </div>
           </div>`;
       } else {
-        const iconHtml = isPc
-          ? `<span class="pc-dot" style="background:${esc(ch.color)};width:16px;height:16px;font-size:8px;flex-shrink:0;">${esc(ch.abbr)}</span>`
-          : `<span class="nemesis-diamond" style="background:${esc(ch.color)};width:14px;height:14px;"><span>${esc(ch.abbr)}</span></span>`;
+        const iconHtml = renderCharAvatarHtml(ch, isPc ? 'pc' : 'nemesis', 16);
         cardHtml = `
           <div class="init-card ${isPc ? 'pc' : `nemesis ${isVuil ? 'vuilraith' : 'mahact'}`}" data-init-sec="${esc(ch.sector || '')}" title="Hover to highlight ${esc(ch.sector || '')}">
             <div class="flex-between wrap" style="gap:4px;">
@@ -4035,16 +4256,25 @@
         talCount ? `T${talCount}` : '',
         p.criticalInjuries ? `🩸${p.criticalInjuries}` : ''
       ].filter(Boolean).join(' ');
+      const vitalsTip = p.rpgsVitals
+        ? [
+            p.rpgsVitals.wounds?.max != null ? `Wounds: ${p.rpgsVitals.wounds.cur ?? 0}/${p.rpgsVitals.wounds.max}` : '',
+            p.rpgsVitals.strain?.max != null ? `Strain: ${p.rpgsVitals.strain.cur ?? 0}/${p.rpgsVitals.strain.max}` : ''
+          ].filter(Boolean).join(', ')
+        : '';
+      const critsTip = (p.rpgsCritNames || []).length ? `Crits: ${p.rpgsCritNames.join(', ')}` : '';
       const tipParts = [
         `${p.name} (${p.sector})`,
         p.leadershipRanks ? `Leadership: ${p.leadershipRanks}` : '',
         talCount ? `Talents: ${talCount}` : '',
+        vitalsTip,
+        critsTip,
         (p.abilities || []).length ? `Abilities: ${p.abilities.map(aid => getCharacterAbilityDef(aid)?.name || aid).join(', ')}` : '',
         isElim ? 'ELIMINATED' : 'Click to move or drag onto hex · Click ⚙ to edit talents/stats'
       ].filter(Boolean).join(' — ');
       return `
       <div class="pc-chip ${isElim ? 'char-eliminated' : ''}" draggable="${isElim ? 'false' : 'true'}" data-pc-id="${esc(p.id)}" title="${esc(tipParts)}">
-        <span class="pc-dot" style="background:${esc(p.color)};">${esc(p.abbr)}</span>
+        ${renderCharAvatarHtml(p, 'pc', 18)}
         <span>${esc(p.name)}</span>
         ${metaBadges ? `<span class="pc-stat-tag">${esc(metaBadges)}</span>` : ''}
         <span class="pc-loc-tag">${esc(p.sector || '?')}</span>
@@ -4083,19 +4313,26 @@
             const isVuil = n.faction === 'vuilraith';
             const fl = n.attachedFleetId ? getFleet(n.attachedFleetId) : null;
             const flShort = fl ? fl.name.split(' ')[0] : '';
+            const nVitalsTip = n.rpgsVitals
+              ? [
+                  n.rpgsVitals.wounds?.max != null ? `Wounds: ${n.rpgsVitals.wounds.cur ?? 0}/${n.rpgsVitals.wounds.max}` : '',
+                  n.rpgsVitals.strain?.max != null ? `Strain: ${n.rpgsVitals.strain.cur ?? 0}/${n.rpgsVitals.strain.max}` : ''
+                ].filter(Boolean).join(', ')
+              : '';
             const tip = [
               `NEMESIS: ${n.name} (${D.FACTIONS[n.faction]?.short || n.faction})`,
               `Sector: ${n.sector || '?'}`,
               fl ? `Attached: ${fl.name}` : 'Roaming',
               n.leadershipRanks ? `Leadership: ${n.leadershipRanks}` : '',
-              n.criticalInjuries ? `Crit Injuries: ${n.criticalInjuries}` : '',
+              nVitalsTip,
+              n.criticalInjuries ? `Crit Injuries: ${n.criticalInjuries}${(n.rpgsCritNames || []).length ? ` (${n.rpgsCritNames.join(', ')})` : ''}` : '',
               (n.abilities || []).length ? `Abilities: ${n.abilities.map(aid => getCharacterAbilityDef(aid)?.name || aid).join(', ')}` : '',
               n.hiddenFromPlayers ? 'HIDDEN (Fog of War — auto-reveals if Allies enter sector)' : '',
               isElim ? 'ELIMINATED' : (isGM() ? 'Click to move or drag onto hex · ⚙ to edit' : 'Revealed Enemy Nemesis')
             ].filter(Boolean).join('\n');
             return `
             <div class="pc-chip nemesis-chip ${isVuil ? 'vuilraith' : 'mahact'} ${n.hiddenFromPlayers ? 'is-hidden' : ''} ${isElim ? 'char-eliminated' : ''}" draggable="${isGM() && !isElim ? 'true' : 'false'}" data-nem-id="${esc(n.id)}" title="${esc(tip)}">
-              <span class="nemesis-diamond" style="background:${esc(n.color)};"><span>${esc(n.abbr)}</span></span>
+              ${renderCharAvatarHtml(n, 'nemesis', 16)}
               <span>${esc(n.name)}</span>
               ${flShort ? `<span class="nem-fleet-tag">${esc(flShort)}</span>` : ''}
               ${n.criticalInjuries ? `<span class="nemesis-crit-pill">🩸${n.criticalInjuries}</span>` : ''}
@@ -4157,11 +4394,12 @@
               <div class="pc-mgr-card ${p.status === 'eliminated' ? 'char-eliminated' : ''}">
                 <div class="flex-between wrap" style="gap:6px;">
                   <div class="flex-row" style="gap:7px;">
-                    <span class="pc-dot" style="background:${esc(p.color)};width:20px;height:20px;font-size:8.5px;">${esc(p.abbr)}</span>
+                    ${renderCharAvatarHtml(p, 'pc', 20)}
                     <strong>${esc(p.name)}</strong>
                     <span class="pc-loc-tag">${esc(p.sector || '?')}</span>
                     <span class="speed-pill">Leadership ${p.leadershipRanks || 0}</span>
-                    ${p.criticalInjuries ? `<span class="nemesis-crit-pill">🩸 ${p.criticalInjuries} Crit</span>` : ''}
+                    ${p.criticalInjuries ? `<span class="nemesis-crit-pill" title="${esc((p.rpgsCritNames || []).join(', '))}">🩸 ${p.criticalInjuries} Crit</span>` : ''}
+                    ${p.rpgsCharId ? `<span class="rpgs-roll-origin-pill" title="Linked to RPG Sessions sheet">RPGS</span>` : ''}
                   </div>
                   <button type="button" class="btn btn-xs btn-cyan" data-mgr-edit-pc="${esc(p.id)}">Edit</button>
                 </div>
@@ -4175,12 +4413,22 @@
       `,
       footerHtml: `
         ${gm ? `<button type="button" class="btn btn-gold" id="mgr-add-pc" style="margin-right:auto;">+ Add PC</button>` : ''}
+        ${gm && isRpgsReady() ? `<button type="button" class="btn btn-cyan" id="mgr-sync-rpgs">Sync RPGS Sheets ↻</button>` : ''}
         <button type="button" class="btn" id="modal-cancel">Close</button>
       `,
       onMount: body => {
         el('modal-cancel').addEventListener('click', closeModal);
         const addBtn = el('mgr-add-pc');
         if (addBtn) addBtn.addEventListener('click', () => openCharacterEditorModal('pc', null));
+        const syncBtn = el('mgr-sync-rpgs');
+        if (syncBtn) {
+          syncBtn.addEventListener('click', async () => {
+            syncBtn.disabled = true;
+            syncBtn.textContent = 'Syncing...';
+            await syncAllLinkedCharactersFromRpgs({ quiet: false });
+            openPcManagerModal();
+          });
+        }
         body.querySelectorAll('[data-mgr-edit-pc]').forEach(btn => {
           btn.addEventListener('click', () => openCharacterEditorModal('pc', btn.dataset.mgrEditPc));
         });
@@ -4223,6 +4471,20 @@
     const talentDefs = Object.values(D.MASS_COMBAT_TALENTS || {});
     const abilityDefs = state.characterAbilities || [];
     const fleetOptsForFaction = fac => state.fleets.filter(f => f.faction === fac && f.size > 0);
+    const showRpgsLink = gmIdentity && isRpgsReady();
+    const buildRosterOpts = (selectedId) => {
+      const roster = (window.BELLUM_RPGS ? window.BELLUM_RPGS.getStatus().cachedRoster : []) || [];
+      const hasSel = roster.some(r => r.id === selectedId);
+      const opts = [`<option value="">— Not linked to RPG Sessions —</option>`];
+      if (!hasSel && selectedId) {
+        opts.push(`<option value="${esc(selectedId)}" selected>Linked (${esc(selectedId.slice(0, 8))}…)</option>`);
+      }
+      roster.forEach(r => {
+        const tag = r.characterType === 'adversary' ? ' [NPC]' : ' [PC]';
+        opts.push(`<option value="${esc(r.id)}" ${r.id === selectedId ? 'selected' : ''}>${esc(r.name || 'Unnamed')}${tag}</option>`);
+      });
+      return opts.join('');
+    };
 
     openModal({
       title: readOnly
@@ -4232,6 +4494,18 @@
           : `Edit ${isNem ? 'Nemesis' : 'PC'} — ${draft.name}`,
       wide: true,
       bodyHtml: `
+        ${showRpgsLink ? `
+          <div class="rpgs-link-box">
+            <div class="flex-between wrap" style="gap:6px;">
+              <span class="form-label" style="margin:0;color:#BAE6FD;">RPG Sessions Sheet Link (Optional)</span>
+              <span class="muted mono" style="font-size:9px;" id="ch-rpgs-sync-note">${draft.rpgsLastSyncAt ? `Last synced ${new Date(draft.rpgsLastSyncAt).toLocaleTimeString()}` : 'Pulls Leadership, Talents, Crits & Portrait'}</span>
+            </div>
+            <div class="flex-row wrap" style="gap:5px;">
+              <select id="ch-rpgs-link" class="form-select" style="flex:1;min-width:180px;">${buildRosterOpts(draft.rpgsCharId || '')}</select>
+              <button type="button" class="btn btn-xs" id="ch-rpgs-load-roster">Load Roster</button>
+              <button type="button" class="btn btn-xs btn-cyan" id="ch-rpgs-pull-btn" ${draft.rpgsCharId ? '' : 'disabled'}>Pull Stats ↻</button>
+            </div>
+          </div>` : ''}
         <div class="form-grid">
           <div class="form-field">
             <label class="form-label" for="ch-name">Name</label>
@@ -4346,6 +4620,70 @@
         const regBtn = body.querySelector('#ch-open-ab-reg');
         if (regBtn) regBtn.addEventListener('click', openAbilityRegistryModal);
 
+        // RPG Sessions Sheet Link handlers (GM only when connected)
+        const rpgsSel = body.querySelector('#ch-rpgs-link');
+        const rpgsLoadBtn = body.querySelector('#ch-rpgs-load-roster');
+        const rpgsPullBtn = body.querySelector('#ch-rpgs-pull-btn');
+        const rpgsNote = body.querySelector('#ch-rpgs-sync-note');
+        if (rpgsSel && rpgsPullBtn) {
+          rpgsSel.addEventListener('change', () => {
+            draft.rpgsCharId = rpgsSel.value || null;
+            rpgsPullBtn.disabled = !draft.rpgsCharId;
+          });
+        }
+        if (rpgsLoadBtn && rpgsSel) {
+          rpgsLoadBtn.addEventListener('click', async () => {
+            rpgsLoadBtn.disabled = true;
+            rpgsLoadBtn.textContent = 'Loading...';
+            const rRes = await window.BELLUM_RPGS.fetchRoster();
+            if (rRes.ok) {
+              rpgsSel.innerHTML = buildRosterOpts(draft.rpgsCharId || rpgsSel.value || '');
+              if (rpgsPullBtn) rpgsPullBtn.disabled = !rpgsSel.value;
+              toast(`Loaded ${rRes.roster.length} character(s) from RPG Sessions.`, 'cyan');
+            } else {
+              toast(rRes.error || 'Could not load RPG Sessions roster.', 'warn');
+            }
+            rpgsLoadBtn.disabled = false;
+            rpgsLoadBtn.textContent = 'Load Roster';
+          });
+        }
+        if (rpgsPullBtn && rpgsSel) {
+          rpgsPullBtn.addEventListener('click', async () => {
+            const cid = rpgsSel.value;
+            if (!cid) return;
+            rpgsPullBtn.disabled = true;
+            rpgsPullBtn.textContent = 'Pulling...';
+            const dRes = await window.BELLUM_RPGS.fetchCharacterDetail(cid);
+            if (dRes.ok && dRes.character) {
+              const mapped = window.BELLUM_RPGS.mapCharacterSheetToBellum(dRes.character, D.MASS_COMBAT_TALENTS);
+              if (mapped) {
+                draft.rpgsCharId = cid;
+                draft.portraitUrl = mapped.portraitUrl || draft.portraitUrl || '';
+                draft.rpgsCritNames = mapped.critNames || [];
+                draft.rpgsVitals = { wounds: mapped.wounds, strain: mapped.strain };
+                draft.rpgsLastSyncAt = new Date().toISOString();
+                body.querySelector('#ch-lead').value = String(mapped.leadershipRanks);
+                body.querySelector('#ch-crit').value = String(mapped.criticalInjuries);
+                const nameEl = body.querySelector('#ch-name');
+                if (nameEl && !nameEl.value.trim() && mapped.rpgsName) nameEl.value = mapped.rpgsName;
+                body.querySelectorAll('[data-ch-tal]').forEach(cb => {
+                  const tid = cb.dataset.chTal;
+                  const val = Number(mapped.talents?.[tid] || 0);
+                  cb.checked = val > 0;
+                  const rInp = body.querySelector(`[data-ch-tal-rank="${tid}"]`);
+                  if (rInp) rInp.value = String(val);
+                });
+                if (rpgsNote) rpgsNote.textContent = `Pulled ${mapped.rpgsName} (${Object.keys(mapped.talents).length} MC talent(s)) — click Save`;
+                toast(`Pulled stats from ${mapped.rpgsName}! Click Save Changes to apply.`, 'cyan');
+              }
+            } else {
+              toast(dRes.error || 'Could not pull character sheet.', 'warn');
+            }
+            rpgsPullBtn.disabled = !rpgsSel.value;
+            rpgsPullBtn.textContent = 'Pull Stats ↻';
+          });
+        }
+
         // Sync attached fleet dropdown when faction changes (Nemesis)
         const facSel = body.querySelector('#ch-faction');
         const attSel = body.querySelector('#ch-attached');
@@ -4410,6 +4748,20 @@
                 target.hiddenFromPlayers = body.querySelector('#ch-hidden').checked;
               }
               target.abilities = [...body.querySelectorAll('[data-ch-ab]:checked')].map(cb => cb.dataset.chAb);
+              if (showRpgsLink && rpgsSel) {
+                target.rpgsCharId = rpgsSel.value || null;
+                if (target.rpgsCharId) {
+                  if (draft.portraitUrl) target.portraitUrl = draft.portraitUrl;
+                  if (Array.isArray(draft.rpgsCritNames)) target.rpgsCritNames = draft.rpgsCritNames;
+                  if (draft.rpgsVitals) target.rpgsVitals = draft.rpgsVitals;
+                  if (draft.rpgsLastSyncAt) target.rpgsLastSyncAt = draft.rpgsLastSyncAt;
+                } else {
+                  delete target.portraitUrl;
+                  delete target.rpgsCritNames;
+                  delete target.rpgsVitals;
+                  delete target.rpgsLastSyncAt;
+                }
+              }
             }
             target.leadershipRanks = Math.max(0, Math.min(5, Math.round(Number(body.querySelector('#ch-lead').value) || 0)));
             target.criticalInjuries = Math.max(0, Math.round(Number(body.querySelector('#ch-crit').value) || 0));
@@ -7038,7 +7390,7 @@
       snapshots: true
     };
 
-    function formatUnifiedLogs() {
+    function formatUnifiedLogs(forPublicChat = false) {
       const chosen = allSessions.filter(s => selectedSessions.has(s));
       const lines = [];
       lines.push(`# ${state.meta.title || 'STRATEGIC DASHBOARD'} — ${state.meta.subtitle || 'Bellum Gloriosum'}`);
@@ -7096,7 +7448,7 @@
         if (sEvents.length) {
           lines.push('');
           lines.push('### Campaign & Travel Events');
-          const gmExport = isGM();
+          const gmExport = forPublicChat ? false : isGM();
           sEvents.forEach(e => {
             const view = formatLogEntryForView(e, gmExport);
             const tag = view.badge ? ` · ${view.badge}` : (e.phase ? ` · P${e.phase}` : '');
@@ -7192,6 +7544,7 @@
         </div>
       `,
       footerHtml: `
+        ${isGM() && isRpgsReady() ? `<button type="button" class="btn btn-cyan" id="exp-post-rpgs" style="margin-right:auto;" title="Post selected sessions to RPG Sessions chat (Fog-of-War Nemeses redacted)">Post to RPG Sessions</button>` : ''}
         <button type="button" class="btn" id="exp-copy-btn">Copy to Clipboard</button>
         <button type="button" class="btn btn-cyan" id="exp-dl-txt">Download .txt</button>
         <button type="button" class="btn btn-gold" id="exp-dl-md">Download .md</button>
@@ -7200,7 +7553,7 @@
       onMount: body => {
         const preview = body.querySelector('#exp-logs-preview');
         const refresh = () => {
-          preview.value = formatUnifiedLogs();
+          preview.value = formatUnifiedLogs(false);
         };
         refresh();
 
@@ -7240,6 +7593,20 @@
         });
 
         el('modal-cancel').addEventListener('click', closeModal);
+        const postRpgsBtn = el('exp-post-rpgs');
+        if (postRpgsBtn) {
+          postRpgsBtn.addEventListener('click', async () => {
+            if (selectedSessions.size === 0) {
+              toast('Select at least one session to post.', 'warn');
+              return;
+            }
+            postRpgsBtn.disabled = true;
+            postRpgsBtn.textContent = 'Posting...';
+            await postToRpgsChat(formatUnifiedLogs(true), { label: 'Unified Logs', isAuto: false, multiChunk: true });
+            postRpgsBtn.disabled = false;
+            postRpgsBtn.textContent = 'Post to RPG Sessions';
+          });
+        }
         el('exp-copy-btn').addEventListener('click', () => {
           const text = preview.value;
           if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -7583,6 +7950,7 @@
     let rerollsUsed = 0;
     let rerolledIndices = new Set();
     let showingHistory = false;
+    let useRpgsRoll = Boolean(isRpgsReady() && window.BELLUM_RPGS.getConfig().rollInRpgs !== false);
 
     const dieOrder = ['proficiency', 'ability', 'boost', 'challenge', 'difficulty', 'setback'];
     const dieIconMap = {
@@ -7622,7 +7990,7 @@
           </div>
           <div class="muted" style="font-size:9.8px;margin-top:2px;">
             ${rerollsUsed < maxRerolls
-              ? 'Click any un-rerolled Boost or Setback die below to reroll it once (2 strain each).'
+              ? `Click any un-rerolled Boost or Setback die below to reroll it once (2 strain each)${lastResult.source === 'rpgsessions' ? ' — recorded in RPG Sessions' : ''}.`
               : 'All One Last Push rerolls spent for this roll.'}
           </div>
         </div>` : '';
@@ -7650,8 +8018,9 @@
         </div>
         <div class="net-summary-bar ${lastResult.succeeded ? 'win' : 'lose'}">
           <div>
-            <div style="font-size:10px;text-transform:uppercase;letter-spacing:0.08em;color:var(--text-muted);font-weight:700;">Net Result — ${lastResult.succeeded ? 'Success' : 'Failure'}</div>
+            <div style="font-size:10px;text-transform:uppercase;letter-spacing:0.08em;color:var(--text-muted);font-weight:700;">Net Result — ${lastResult.succeeded ? 'Success' : 'Failure'}${lastResult.source === 'rpgsessions' ? `<span class="rpgs-roll-origin-pill">RPG Sessions</span>` : ''}</div>
             <div class="flex-row wrap" style="margin-top:4px;">${formatNetResultBadges(lastResult)}</div>
+            ${lastResult.rpgsResultText ? `<div class="muted" style="font-size:9.5px;margin-top:2px;">${esc(lastResult.rpgsResultText)}</div>` : ''}
           </div>
           <div class="muted mono" style="font-size:10px;text-align:right;">
             Raw: ${lastResult.raw.s}S ${lastResult.raw.tr}Tr / ${lastResult.raw.f}F ${lastResult.raw.de}De<br/>
@@ -7678,6 +8047,11 @@
             <input type="text" id="dr-label" class="form-input" value="${esc(contextLabel)}" style="width:240px;padding:3px 7px;font-size:11px;" />
           </div>
           <div class="flex-row" style="gap:6px;flex-wrap:wrap;">
+            ${isRpgsReady() ? `
+              <label class="rpgs-roll-toggle ${useRpgsRoll ? '' : 'off'}" title="When ON, rolls are sent to RPG Sessions (and relayed to Discord if configured)">
+                <input type="checkbox" id="dr-use-rpgs" ${useRpgsRoll ? 'checked' : ''} style="margin:0;" />
+                <span>Roll in RPGS</span>
+              </label>` : ''}
             ${isMassCombat && isRegionUnlockedBy('R1', 'allied') ? (() => {
               const used = Number(state.abilityUses['R1:allied'] || 0) > 0;
               const noSp = getStoryPointCounts().player <= 0;
@@ -7712,6 +8086,14 @@
       `;
 
       const lblInp = body.querySelector('#dr-label');
+      const useRpgsCb = body.querySelector('#dr-use-rpgs');
+      if (useRpgsCb) {
+        useRpgsCb.addEventListener('change', () => {
+          useRpgsRoll = useRpgsCb.checked;
+          const wrap = useRpgsCb.closest('.rpgs-roll-toggle');
+          if (wrap) wrap.classList.toggle('off', !useRpgsRoll);
+        });
+      }
       const syncManual = () => {
         if (!body.querySelector('#ms-s')) return;
         manual.s = Math.max(0, Math.round(Number(body.querySelector('#ms-s').value) || 0));
@@ -7748,7 +8130,7 @@
       });
 
       body.querySelectorAll('[data-reroll-idx]').forEach(btn => {
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', async () => {
           if (!lastResult || rerollsUsed >= maxRerolls) return;
           const idx = Number(btn.dataset.rerollIdx);
           if (!Number.isInteger(idx) || rerolledIndices.has(idx)) return;
@@ -7756,30 +8138,52 @@
           if (!entry || (entry.dieId !== 'boost' && entry.dieId !== 'setback')) return;
           const def = D.GENESYS_DICE[entry.dieId];
           const oldLabel = entry.face.label;
-          const faceIdx = Math.floor(Math.random() * def.faces.length);
-          const newFace = def.faces[faceIdx];
-          lastResult.rolled[idx] = { dieId: entry.dieId, faceIdx, face: newFace };
+          let newLabel = '';
+
+          if (lastResult.source === 'rpgsessions' && lastResult.rpgsMessageId && Number.isInteger(entry.rpgsDieIndex) && isRpgsReady()) {
+            btn.disabled = true;
+            const rRes = await window.BELLUM_RPGS.rerollSingleDie({
+              messageId: lastResult.rpgsMessageId,
+              dieIndex: entry.rpgsDieIndex,
+              counts,
+              manual: lastResult.manual || manual,
+              genesysDiceDefs: D.GENESYS_DICE
+            });
+            if (!rRes.ok) {
+              btn.disabled = false;
+              toast(rRes.error || 'Could not reroll die in RPG Sessions.', 'warn');
+              return;
+            }
+            lastResult = rRes.result;
+            newLabel = lastResult.rolled[idx]?.face?.label || 'rerolled';
+          } else {
+            const faceIdx = Math.floor(Math.random() * def.faces.length);
+            const newFace = def.faces[faceIdx];
+            lastResult.rolled[idx] = { dieId: entry.dieId, faceIdx, face: newFace };
+            newLabel = newFace.label;
+
+            const baseMan = lastResult.manual || manual;
+            const totals = {
+              s: Number(baseMan.s) || 0,
+              a: Number(baseMan.a) || 0,
+              tr: Number(baseMan.tr) || 0,
+              f: Number(baseMan.f) || 0,
+              t: Number(baseMan.t) || 0,
+              de: Number(baseMan.de) || 0
+            };
+            lastResult.rolled.forEach(r => {
+              totals.s += r.face.s || 0;
+              totals.a += r.face.a || 0;
+              totals.tr += r.face.tr || 0;
+              totals.f += r.face.f || 0;
+              totals.t += r.face.t || 0;
+              totals.de += r.face.de || 0;
+            });
+            lastResult = { ...lastResult, rolled: lastResult.rolled, ...D.computeGenesysNet(totals) };
+          }
+
           rerolledIndices.add(idx);
           rerollsUsed += 1;
-
-          const baseMan = lastResult.manual || manual;
-          const totals = {
-            s: Number(baseMan.s) || 0,
-            a: Number(baseMan.a) || 0,
-            tr: Number(baseMan.tr) || 0,
-            f: Number(baseMan.f) || 0,
-            t: Number(baseMan.t) || 0,
-            de: Number(baseMan.de) || 0
-          };
-          lastResult.rolled.forEach(r => {
-            totals.s += r.face.s || 0;
-            totals.a += r.face.a || 0;
-            totals.tr += r.face.tr || 0;
-            totals.f += r.face.f || 0;
-            totals.t += r.face.t || 0;
-            totals.de += r.face.de || 0;
-          });
-          lastResult = { ...lastResult, rolled: lastResult.rolled, ...D.computeGenesysNet(totals) };
           const hEntry = lastRollHistoryId
             ? state.rollHistory.find(h => h.id === lastRollHistoryId)
             : state.rollHistory[0];
@@ -7790,8 +8194,8 @@
             hEntry.despair = lastResult.despair;
             hEntry.succeeded = lastResult.succeeded;
           }
-          addLog(`ONE LAST PUSH (${olpNames || 'PC'}): Rerolled ${def.name} die (${oldLabel} → ${newFace.label}) in ${lblInp ? lblInp.value.trim() || contextLabel : contextLabel} (${rerollsUsed}/${maxRerolls}, ${rerollsUsed * 2} strain).`);
-          toast(`One Last Push: ${def.name} ${oldLabel} → ${newFace.label} (2 strain)`, 'cyan');
+          addLog(`ONE LAST PUSH (${olpNames || 'PC'}): Rerolled ${def.name} die (${oldLabel} → ${newLabel}) in ${lblInp ? lblInp.value.trim() || contextLabel : contextLabel} (${rerollsUsed}/${maxRerolls}, ${rerollsUsed * 2} strain).`);
+          toast(`One Last Push: ${def.name} ${oldLabel} → ${newLabel} (2 strain)`, 'cyan');
           saveState();
           renderRollerBody(body);
         });
@@ -7844,12 +8248,31 @@
       if (applyBtn) applyBtn.disabled = !lastResult;
 
       if (rollBtn) {
-        rollBtn.onclick = () => {
+        rollBtn.onclick = async () => {
           syncManual();
           const labelVal = lblInp ? lblInp.value.trim() || contextLabel : contextLabel;
           rerollsUsed = 0;
           rerolledIndices = new Set();
-          lastResult = D.rollGenesysPool(counts, manual);
+          if (useRpgsRoll && isRpgsReady()) {
+            const origLabel = rollBtn.textContent;
+            rollBtn.disabled = true;
+            rollBtn.textContent = 'Rolling in RPGS...';
+            const res = await window.BELLUM_RPGS.submitDiceRoll({
+              counts,
+              manual,
+              description: labelVal,
+              genesysDiceDefs: D.GENESYS_DICE
+            });
+            rollBtn.disabled = false;
+            rollBtn.textContent = origLabel;
+            if (!res.ok) {
+              toast(res.error || 'RPG Sessions roll failed — uncheck "Roll in RPGS" to roll locally.', 'warn');
+              return;
+            }
+            lastResult = res.result;
+          } else {
+            lastResult = D.rollGenesysPool(counts, manual);
+          }
           lastRollHistoryId = `roll-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
           state.rollHistory.unshift({
             id: lastRollHistoryId,
@@ -7862,7 +8285,8 @@
             netAdvantage: lastResult.netAdvantage,
             triumph: lastResult.triumph,
             despair: lastResult.despair,
-            succeeded: lastResult.succeeded
+            succeeded: lastResult.succeeded,
+            source: lastResult.source || 'local'
           });
           if (state.rollHistory.length > 500) state.rollHistory.length = 500;
           showingHistory = false;
@@ -9392,6 +9816,7 @@
     }
 
     let stepIdx = 0;
+    const stepSummaries = [];
     let selectedSectors = new Set();
     let confirmSkipRoll = false;
     let confirmCancelPhase = false;
@@ -9588,13 +10013,14 @@
     }
 
     function advanceFromStep(cur, winner) {
+      let flippedIds = [];
       if (cur.crisisPoint) {
         const reg = getRegion(cur.regionId);
         const cpList = ensureCrisisPoints();
         const pendingSecs = [...selectedSectors];
-        const existing = cpList.find(cp => cp.status === 'active' && cp.regionId === cur.regionId);
-        if (!existing) {
-          cpList.push({
+        let targetCp = cpList.find(cp => cp.status === 'active' && cp.regionId === cur.regionId);
+        if (!targetCp) {
+          targetCp = {
             id: `crisis_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             regionId: cur.regionId,
             regionName: reg?.name || cur.regionId,
@@ -9610,12 +10036,14 @@
             winner: null,
             outcomeNote: '',
             createdAt: new Date().toISOString()
-          });
+          };
+          cpList.push(targetCp);
+          postToRpgsChat(formatCrisisDeclaredMarkdown(targetCp), { label: `Crisis Point (${cur.regionId})`, isAuto: true });
         }
         const fbStr = pendingSecs.length ? ` (Fallback if failed: ${pendingSecs.join(', ')} → ${D.FACTIONS[winner]?.short || winner})` : '';
         addLog(`Phase ${pNum} in ${cur.regionId} (${reg?.name || cur.regionId}): ⚡ CRISIS POINT declared by ${D.FACTIONS[cur.crisisInitiatedBy]?.short || cur.crisisInitiatedBy}. Territory control frozen until resolved.${fbStr}`);
       } else if (selectedSectors.size > 0) {
-        const flippedIds = [...selectedSectors];
+        flippedIds = [...selectedSectors];
         flippedIds.forEach(sid => {
           const s = getSector(sid);
           if (s) s.controller = winner;
@@ -9628,6 +10056,14 @@
         }
         addLog(`Phase ${pNum} ${cur.type === 'contested' ? 'conquest' : 'Unopposed Conquest'} in ${cur.regionId}: ${flippedIds.join(', ')} → ${D.FACTIONS[winner].short}.`);
       }
+      stepSummaries.push({
+        regionId: cur.regionId,
+        type: cur.type,
+        crisisPoint: Boolean(cur.crisisPoint),
+        crisisInitiatedBy: cur.crisisInitiatedBy || null,
+        winner,
+        flippedIds: flippedIds.slice()
+      });
       if (cur.type === 'contested') {
         resetRegionPhaseTemp(cur.regionId);
         consumeRegionCarryoverForPhase(cur.regionId, pNum);
@@ -9648,7 +10084,7 @@
         broadcastLiveResolution(null);
         saveState();
         renderAll();
-        promptAdvanceSessionAfterPhase(pNum);
+        promptAdvanceSessionAfterPhase(pNum, stepSummaries);
       }
     }
 
@@ -9770,7 +10206,8 @@
                           <select id="pw-decap-nem-sel" class="form-select" style="padding:1px 3px;font-size:9px;max-width:110px;">
                             ${enemyNems.map(n => `<option value="${esc(n.id)}">${esc(n.name)}</option>`).join('')}
                           </select>
-                          <button type="button" class="btn btn-xs btn-danger" id="pw-decap-crit-btn">+1 Crit</button>` : ''}
+                          <button type="button" class="btn btn-xs btn-danger" id="pw-decap-crit-btn">+1 Crit</button>
+                          ${isGM() && isRpgsReady() && enemyNems.some(n => n.rpgsCharId) ? `<label class="rpgs-decap-push" title="Also add this Critical Injury directly to the linked Nemesis's RPG Sessions sheet"><input type="checkbox" id="pw-decap-push-rpgs" checked style="margin:0;" /><span>+ Push to RPGS</span></label>` : ''}` : ''}
                       </div>` : ''}
                   </div>
                   <div class="pw-char-col enemy">
@@ -10110,9 +10547,21 @@
               const nid = body.querySelector('#pw-decap-nem-sel')?.value;
               const nem = state.nemeses.find(x => x.id === nid);
               if (!nem) return;
+              const pushRpgs = Boolean(body.querySelector('#pw-decap-push-rpgs')?.checked);
               nem.criticalInjuries = Math.max(0, (Number(nem.criticalInjuries) || 0) + 1);
-              addLog(`BATTLEFIELD DECAPITATION (${decapPcs.map(p => p.name).join(', ')}): Inflicted +1 Critical Injury on ${nem.name} in ${reg.id} (total ${nem.criticalInjuries}).`);
+              const byNames = decapPcs.map(p => p.name).join(', ');
+              addLog(`BATTLEFIELD DECAPITATION (${byNames}): Inflicted +1 Critical Injury on ${nem.name} in ${reg.id} (total ${nem.criticalInjuries}).`);
               toast(`+1 Critical Injury on ${nem.name} (total ${nem.criticalInjuries})!`, 'warn');
+              if (pushRpgs && nem.rpgsCharId && isRpgsReady()) {
+                window.BELLUM_RPGS.addCriticalInjuryToCharacter(nem.rpgsCharId, {
+                  name: 'Battlefield Decapitation (Mass Combat)',
+                  description: `Inflicted by ${byNames} during Phase ${pNum} Mass Combat in ${reg.id} (${reg.name}).`,
+                  severity: 1
+                }).then(r => {
+                  if (r.ok) toast(`Added Critical Injury to ${nem.name}'s RPG Sessions sheet!`, 'cyan');
+                  else toast(`Local crit saved, but RPG Sessions update failed: ${r.error || 'Error'}`, 'warn');
+                });
+              }
               saveState();
               renderPcRoster();
               renderStep();
@@ -10363,7 +10812,7 @@
     renderStep();
   }
 
-  function promptAdvanceSessionAfterPhase(pNum) {
+  function promptAdvanceSessionAfterPhase(pNum, stepSummaries = []) {
     const curS = Number(state.meta.session) || 39;
     const nextS = curS + 1;
     const phaseLen = Number(state.meta.phaseLengthDays) || 20;
@@ -10453,6 +10902,14 @@
     hoveredSectorId = null;
     renderAll();
 
+    const dayMsgPlain = advancedDays > 0
+      ? `Clock advanced: Day ${prevDay} → Day ${state.meta.currentDay} (+${advancedDays}d, start of Phase ${pNum + 1}).`
+      : `Clock: Day ${state.meta.currentDay} (Phase ${pNum + 1}).`;
+    const phaseMd = formatPhaseSummaryMarkdown(pNum, stepSummaries, dayMsgPlain, arrivedNames);
+    if (isRpgsReady() && window.BELLUM_RPGS.getConfig().autoPostChat !== false) {
+      postToRpgsChat(phaseMd, { label: `Phase ${pNum} summary`, isAuto: true });
+    }
+
     const dayMsg = advancedDays > 0
       ? `<span style="color:#FDE68A;font-size:11px;">Clock advanced from <strong>Day ${prevDay}</strong> → <strong>Day ${state.meta.currentDay}</strong> (+${advancedDays}d, start of Phase ${pNum + 1}).${arrivedNames.length ? ` Arrived: <strong>${esc(arrivedNames.join(', '))}</strong>.` : ''}</span>`
       : `<span class="muted" style="font-size:10.5px;">Current day: <strong>Day ${state.meta.currentDay}</strong> (Phase ${pNum + 1}).</span>`;
@@ -10468,10 +10925,19 @@
         </div>
       `,
       footerHtml: `
+        ${isRpgsReady() ? `<button type="button" class="btn btn-cyan" id="pa-post-rpgs" style="margin-right:auto;">Post Summary to RPGS</button>` : ''}
         <button type="button" class="btn" id="pa-stay-btn">Stay on Session ${curS}</button>
         <button type="button" class="btn btn-gold" id="pa-advance-btn">Advance to Session ${nextS}</button>
       `,
       onMount: () => {
+        const postBtn = el('pa-post-rpgs');
+        if (postBtn) {
+          postBtn.addEventListener('click', async () => {
+            postBtn.disabled = true;
+            await postToRpgsChat(phaseMd, { label: `Phase ${pNum} summary`, isAuto: false });
+            postBtn.disabled = false;
+          });
+        }
         el('pa-stay-btn').addEventListener('click', () => {
           closeModal();
           toast(`Phase ${pNum} complete (Day ${state.meta.currentDay}) — staying on Session ${curS}.`, 'cyan');
@@ -11252,7 +11718,8 @@
         getStoryPoints: () => state.storyPoints,
         hasGmAuthority,
         onRemotePool: applyRpgsStoryPoints,
-        onStatusChange: () => { renderStoryPoints(); }
+        onStatusChange: () => { renderStoryPoints(); },
+        onConnectedExtras: ({ isAuto }) => syncAllLinkedCharactersFromRpgs({ quiet: isAuto })
       });
     };
     if (typeof window !== 'undefined' && window.BELLUM_SYNC) {

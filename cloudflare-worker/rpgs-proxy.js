@@ -6,11 +6,20 @@
  *
  * Security:
  * - Strictly allowlists browser Origins (update ALLOWED_ORIGINS if you fork).
- * - Strictly allowlists only the 3 routes needed for Story Point sync:
- *     GET  /api/v1/me
- *     GET  /api/v1/games
- *     GET  /api/v1/game/<uuid>/destiny-pool
- *     POST /api/v1/game/<uuid>/destiny-pool
+ * - Strictly allowlists only the routes needed for Story Point sync, Mass Combat
+ *   dice rolling, war-report chat messages, and PC/Nemesis sheet sync:
+ *     GET        /api/v1/me
+ *     GET        /api/v1/games
+ *     GET, POST  /api/v1/game/<uuid>/destiny-pool
+ *     GET        /api/v1/game/<uuid>/rolls/context
+ *     POST       /api/v1/game/<uuid>/rolls/preview
+ *     POST       /api/v1/game/<uuid>/rolls
+ *     GET        /api/v1/game/<uuid>/rolls/<uuid>
+ *     GET, POST  /api/v1/game/<uuid>/rolls/<uuid>/actions
+ *     POST       /api/v1/game/<uuid>/messages
+ *     GET        /api/v1/game/<uuid>/roster
+ *     GET        /api/v1/game/<uuid>/character/<uuid>
+ *     POST       /api/v1/characters/<uuid>/critical_injury
  * - Exposes X-RateLimit-* and Retry-After headers so Bellum Gloriosum can
  *   auto-pace polling to match your RPG Sessions Patreon tier (incl. Adventurer).
  */
@@ -24,12 +33,32 @@ const ALLOWED_ORIGINS = [
 ];
 
 const UPSTREAM = 'https://app.rpgsessions.com';
-const UUID_DESTINY_RE = /^\/api\/v1\/game\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/destiny-pool$/i;
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+
+const UUID_DESTINY_RE = new RegExp(`^/api/v1/game/${UUID}/destiny-pool$`, 'i');
+const UUID_ROLLS_CONTEXT_RE = new RegExp(`^/api/v1/game/${UUID}/rolls/context$`, 'i');
+const UUID_ROLLS_PREVIEW_RE = new RegExp(`^/api/v1/game/${UUID}/rolls/preview$`, 'i');
+const UUID_ROLLS_SUBMIT_RE = new RegExp(`^/api/v1/game/${UUID}/rolls$`, 'i');
+const UUID_ROLL_GET_RE = new RegExp(`^/api/v1/game/${UUID}/rolls/${UUID}$`, 'i');
+const UUID_ROLL_ACTIONS_RE = new RegExp(`^/api/v1/game/${UUID}/rolls/${UUID}/actions$`, 'i');
+const UUID_MESSAGES_RE = new RegExp(`^/api/v1/game/${UUID}/messages$`, 'i');
+const UUID_ROSTER_RE = new RegExp(`^/api/v1/game/${UUID}/roster$`, 'i');
+const UUID_CHARACTER_RE = new RegExp(`^/api/v1/game/${UUID}/character/${UUID}$`, 'i');
+const UUID_CHAR_CRIT_RE = new RegExp(`^/api/v1/characters/${UUID}/critical_injury$`, 'i');
 
 function isAllowedRoute(method, pathname) {
   if (pathname === '/api/v1/me' && method === 'GET') return true;
   if (pathname === '/api/v1/games' && method === 'GET') return true;
   if (UUID_DESTINY_RE.test(pathname) && (method === 'GET' || method === 'POST')) return true;
+  if (UUID_ROLLS_CONTEXT_RE.test(pathname) && method === 'GET') return true;
+  if (UUID_ROLLS_PREVIEW_RE.test(pathname) && method === 'POST') return true;
+  if (UUID_ROLLS_SUBMIT_RE.test(pathname) && method === 'POST') return true;
+  if (UUID_ROLL_GET_RE.test(pathname) && method === 'GET') return true;
+  if (UUID_ROLL_ACTIONS_RE.test(pathname) && (method === 'GET' || method === 'POST')) return true;
+  if (UUID_MESSAGES_RE.test(pathname) && method === 'POST') return true;
+  if (UUID_ROSTER_RE.test(pathname) && method === 'GET') return true;
+  if (UUID_CHARACTER_RE.test(pathname) && method === 'GET') return true;
+  if (UUID_CHAR_CRIT_RE.test(pathname) && method === 'POST') return true;
   return false;
 }
 

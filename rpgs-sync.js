@@ -1,18 +1,20 @@
 /**
- * Bellum Gloriosum v2.0 — RPG Sessions Story Point Sync Bridge
+ * Bellum Gloriosum v2.0 — RPG Sessions Integration Bridge
  *
  * Runs strictly in the GM's browser:
  *   RPG Sessions API  <-->  GM Browser  <-->  Firebase Realtime DB  <-->  Players
  *
+ * Supports:
+ * - Story Point sync (bidirectional, adaptive Adventurer-tier rate limiting)
+ * - #1 Mass Combat & Dice Roller integration (preview -> submit -> single-die reroll)
+ * - #2 Chat / Discord battle reports & Crisis Point messages (channel picker + chunking)
+ * - #3 PC & Nemesis sheet sync (portraits, Leadership, Mass Combat talents, Crits)
+ *      + optional Battlefield Decapitation Critical Injury write-back
+ *
  * Security notes:
- * - Proxy URL, API token, and chosen gameId are stored ONLY in the GM's localStorage.
+ * - Proxy URL, API token, and chosen gameId/channelId are stored ONLY in the GM's localStorage.
  * - They are NEVER written to Firebase, URL query params, or Player Links.
  * - Players never talk to RPG Sessions directly.
- *
- * Rate-limit notes:
- * - Respects X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, and Retry-After
- *   so it adapts automatically to any RPG Sessions Patreon tier (incl. Adventurer).
- * - Pauses automatic polling while the GM tab is hidden and slows down if remaining quota < 25%.
  */
 (() => {
   'use strict';
@@ -21,11 +23,37 @@
   const DEFAULT_BASE_URL = 'https://app.rpgsessions.com';
   const ALLOWED_POLL_SECONDS = [5, 10, 15, 30, 0];
 
+  const DICE_TYPE_TO_ID = {
+    NDSProficiency: 'proficiency',
+    NDSAbility: 'ability',
+    NDSBoost: 'boost',
+    NDSChallenge: 'challenge',
+    NDSDifficulty: 'difficulty',
+    NDSSetback: 'setback'
+  };
+  const ID_TO_DICE_TYPE = {
+    proficiency: 'NDSProficiency',
+    ability: 'NDSAbility',
+    boost: 'NDSBoost',
+    challenge: 'NDSChallenge',
+    difficulty: 'NDSDifficulty',
+    setback: 'NDSSetback'
+  };
+  const MANUAL_TO_DICE_TYPE = {
+    s: 'NDSSuccess',
+    a: 'NDSAdvantage',
+    tr: 'NDSTriumph',
+    f: 'NDSFailure',
+    t: 'NDSThreat',
+    de: 'NDSDespair'
+  };
+
   const callbacks = {
     getStoryPoints: null,
     hasGmAuthority: null,
     onRemotePool: null,
-    onStatusChange: null
+    onStatusChange: null,
+    onConnectedExtras: null
   };
 
   let config = {
@@ -34,7 +62,12 @@
     gameId: '',
     gameName: '',
     pollIntervalSec: 10,
-    autoConnect: false
+    autoConnect: false,
+    rollInRpgs: true,
+    autoPostChat: true,
+    autoSyncSheets: true,
+    channelId: '',
+    channelName: ''
   };
 
   let connected = false;
@@ -56,6 +89,8 @@
   };
   let me = null;
   let cachedGames = [];
+  let cachedChannels = [];
+  let cachedRoster = [];
   let errorMsg = '';
   let visibilityBound = false;
 
@@ -99,7 +134,12 @@
             gameId: String(parsed.gameId || '').trim(),
             gameName: String(parsed.gameName || '').trim(),
             pollIntervalSec: normalizePollSec(parsed.pollIntervalSec),
-            autoConnect: Boolean(parsed.autoConnect)
+            autoConnect: Boolean(parsed.autoConnect),
+            rollInRpgs: parsed.rollInRpgs !== false,
+            autoPostChat: parsed.autoPostChat !== false,
+            autoSyncSheets: parsed.autoSyncSheets !== false,
+            channelId: String(parsed.channelId || '').trim(),
+            channelName: String(parsed.channelName || '').trim()
           };
         }
       }
@@ -120,6 +160,11 @@
     config.gameName = String(config.gameName || '').trim();
     config.pollIntervalSec = normalizePollSec(config.pollIntervalSec);
     config.autoConnect = Boolean(config.autoConnect);
+    config.rollInRpgs = config.rollInRpgs !== false;
+    config.autoPostChat = config.autoPostChat !== false;
+    config.autoSyncSheets = config.autoSyncSheets !== false;
+    config.channelId = String(config.channelId || '').trim();
+    config.channelName = String(config.channelName || '').trim();
     writeStorage(STORAGE_KEY, JSON.stringify(config));
     return { ...config };
   }
@@ -254,6 +299,136 @@
     return ops;
   }
 
+  function buildDiceTypesArray(counts = {}, manual = {}) {
+    const out = [];
+    for (const [id, apiType] of Object.entries(ID_TO_DICE_TYPE)) {
+      const n = Math.max(0, Math.round(Number(counts?.[id]) || 0));
+      for (let i = 0; i < n && out.length < 100; i++) out.push(apiType);
+    }
+    for (const [k, apiType] of Object.entries(MANUAL_TO_DICE_TYPE)) {
+      const n = Math.max(0, Math.round(Number(manual?.[k]) || 0));
+      for (let i = 0; i < n && out.length < 100; i++) out.push(apiType);
+    }
+    return out;
+  }
+
+  function convertRpgsRollToResult(msgData, actionsData, counts = {}, manual = {}, genesysDiceDefs = null) {
+    const roll = msgData?.roll || {};
+    const s = Math.max(0, Number(roll.success) || 0);
+    const f = Math.max(0, Number(roll.failure) || 0);
+    const a = Math.max(0, Number(roll.advantage) || 0);
+    const t = Math.max(0, Number(roll.threat) || 0);
+    const tr = Math.max(0, Number(roll.triumph) || 0);
+    const de = Math.max(0, Number(roll.despair) || 0);
+
+    const netSuccess = s - f;
+    const netAdvantage = a - t;
+    const succeeded = netSuccess > 0;
+    const raw = { s, f, a, t, tr, de };
+
+    const rolled = [];
+    const diceArr = Array.isArray(actionsData?.dice) ? actionsData.dice : [];
+    for (let i = 0; i < diceArr.length; i++) {
+      const d = diceArr[i];
+      const dieId = DICE_TYPE_TO_ID[d?.type];
+      if (!dieId) continue; // skip static manual symbol tokens
+      const curFaceNum = Number(d.currentFace);
+      const faceIdx = Number.isFinite(curFaceNum) ? Math.max(0, Math.round(curFaceNum) - 1) : 0;
+      const faces = genesysDiceDefs?.[dieId]?.faces;
+      const face = (Array.isArray(faces) && faces[faceIdx]) ? faces[faceIdx] : { label: `#${d.currentFace}` };
+      rolled.push({
+        dieId,
+        faceIdx,
+        rpgsDieIndex: Number.isInteger(d.index) ? d.index : i,
+        face
+      });
+    }
+
+    return {
+      rolled,
+      counts: { ...counts },
+      manual: {
+        s: Number(manual?.s) || 0,
+        a: Number(manual?.a) || 0,
+        tr: Number(manual?.tr) || 0,
+        f: Number(manual?.f) || 0,
+        t: Number(manual?.t) || 0,
+        de: Number(manual?.de) || 0
+      },
+      raw,
+      netSuccess,
+      netAdvantage,
+      triumph: tr,
+      despair: de,
+      succeeded,
+      source: 'rpgsessions',
+      rpgsMessageId: msgData?.id || null,
+      rpgsResultText: roll.resultText || ''
+    };
+  }
+
+  function normName(str) {
+    return String(str || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  }
+
+  function mapCharacterSheetToBellum(sheetData, massCombatTalentDefs = {}) {
+    if (!sheetData || typeof sheetData !== 'object') return null;
+    const detail = sheetData.detail && typeof sheetData.detail === 'object' ? sheetData.detail : {};
+
+    // Leadership ranks from standard skills or template skills
+    let leadershipRanks = 0;
+    const allSkills = [
+      ...(Array.isArray(detail.skills) ? detail.skills : []),
+      ...(Array.isArray(detail.templateSkills) ? detail.templateSkills : [])
+    ];
+    for (const sk of allSkills) {
+      if (normName(sk?.name) === 'leadership') {
+        leadershipRanks = Math.max(leadershipRanks, Math.min(5, Math.max(0, Math.round(Number(sk?.ranks) || 0))));
+      }
+    }
+
+    // Match Mass Combat talents by normalized name
+    const talentLookup = {};
+    for (const def of Object.values(massCombatTalentDefs || {})) {
+      if (def && def.id && def.name) talentLookup[normName(def.name)] = def;
+    }
+    const talents = {};
+    const rawTalents = Array.isArray(detail.talents) ? detail.talents : [];
+    for (const tal of rawTalents) {
+      if (tal?.purchased === false) continue;
+      const def = talentLookup[normName(tal?.name)];
+      if (!def) continue;
+      if (def.ranked) {
+        const r = Math.max(1, Math.round(Number(tal?.ranks) || 1));
+        talents[def.id] = Math.min(def.maxRank || 5, (talents[def.id] || 0) + r);
+      } else {
+        talents[def.id] = 1;
+      }
+    }
+
+    // Active (unhealed) critical injuries
+    const rawCrits = Array.isArray(detail.crits) ? detail.crits : [];
+    const activeCrits = rawCrits.filter(c => !c?.healed);
+
+    return {
+      rpgsCharId: sheetData.id || null,
+      rpgsName: sheetData.name || '',
+      portraitUrl: sheetData.image || '',
+      wounds: {
+        cur: sheetData.currentWounds ?? null,
+        max: sheetData.woundThreshold ?? null
+      },
+      strain: {
+        cur: sheetData.currentStrain ?? null,
+        max: sheetData.strainThreshold ?? null
+      },
+      leadershipRanks,
+      talents,
+      criticalInjuries: activeCrits.length,
+      critNames: activeCrits.map(c => c?.name).filter(Boolean)
+    };
+  }
+
   function generateUuid() {
     const c = (typeof window !== 'undefined' && window.crypto) || (typeof globalThis !== 'undefined' && globalThis.crypto) || null;
     if (c && typeof c.randomUUID === 'function') return c.randomUUID();
@@ -304,7 +479,6 @@
     if (rstRaw != null && rstRaw !== '') {
       const rst = Number(rstRaw);
       if (Number.isFinite(rst) && rst > 0) {
-        // Handle Unix epoch seconds (> 1e9) or delta seconds
         rateLimit.resetAt = rst > 1e9 ? rst * 1000 : Date.now() + rst * 1000;
         updated = true;
       }
@@ -334,12 +508,19 @@
       gameName: config.gameName,
       pollIntervalSec: config.pollIntervalSec,
       autoConnect: config.autoConnect,
+      rollInRpgs: config.rollInRpgs,
+      autoPostChat: config.autoPostChat,
+      autoSyncSheets: config.autoSyncSheets,
+      channelId: config.channelId,
+      channelName: config.channelName,
       lastSyncedPool: lastSyncedPool ? { ...lastSyncedPool } : null,
       lastSyncAt,
       backoffUntil,
       rateLimit: { ...rateLimit },
       me: me ? { ...me } : null,
       cachedGames: cachedGames.slice(),
+      cachedChannels: cachedChannels.slice(),
+      cachedRoster: cachedRoster.slice(),
       error: errorMsg
     };
   }
@@ -423,7 +604,10 @@
     }
 
     if (!resp.ok) {
-      const apiErr = data?.error || `HTTP ${resp.status}`;
+      let apiErr = data?.error || `HTTP ${resp.status}`;
+      if (resp.status === 403 && /route or method not allowed by proxy/i.test(apiErr)) {
+        apiErr = `${apiErr} (Update your Cloudflare Worker with the latest cloudflare-worker/rpgs-proxy.js)`;
+      }
       const code = data?.code || '';
       return { ok: false, status: resp.status, code, error: apiErr, data };
     }
@@ -459,10 +643,226 @@
     me = meRes.data;
     cachedGames = Array.isArray(gamesRes.data?.data) ? gamesRes.data.data : [];
     errorMsg = scopes.length && !scopes.includes('write')
-      ? 'Connected read-only: token is missing the "write" scope (Bellum Gloriosum flips will not push back).'
+      ? 'Connected read-only: token is missing the "write" scope (Bellum Gloriosum flips/rolls/posts will not push back).'
       : '';
     emitStatus();
     return { ok: true, me, games: cachedGames.slice(), rateLimit: { ...rateLimit }, warning: errorMsg };
+  }
+
+  // ===== #1 DICE ROLLING =====
+  async function submitDiceRoll({ counts = {}, manual = {}, description = '', channelId = undefined, genesysDiceDefs = null } = {}) {
+    if (!connected || !config.gameId) {
+      return { ok: false, error: 'RPG Sessions is not connected.' };
+    }
+    const diceTypes = buildDiceTypesArray(counts, manual);
+    if (diceTypes.length === 0) {
+      return { ok: false, error: 'Add at least one die or manual symbol before rolling.' };
+    }
+    const effChan = channelId !== undefined ? String(channelId || '').trim() : config.channelId;
+    const rollPayload = {
+      kind: 'dice',
+      diceTypes,
+      description: String(description || '').slice(0, 1000)
+    };
+    if (effChan) rollPayload.channelId = effChan;
+
+    const gPath = `/api/v1/game/${encodeURIComponent(config.gameId)}`;
+    const prevRes = await apiRequest('POST', `${gPath}/rolls/preview`, rollPayload);
+    if (!prevRes.ok || !prevRes.data?.fingerprint) {
+      return { ok: false, error: prevRes.error || 'Could not preview roll in RPG Sessions.' };
+    }
+
+    const subRes = await apiRequest('POST', `${gPath}/rolls`, {
+      operationId: generateUuid(),
+      fingerprint: prevRes.data.fingerprint,
+      roll: rollPayload
+    });
+    if (!subRes.ok) {
+      return { ok: false, error: subRes.error || 'Could not submit roll to RPG Sessions.' };
+    }
+    if (subRes.data?.kind !== 'rolled' || !subRes.data?.messageId) {
+      return { ok: false, error: 'RPG Sessions roll did not complete immediately.' };
+    }
+
+    const messageId = subRes.data.messageId;
+    const [msgRes, actRes] = await Promise.all([
+      apiRequest('GET', `${gPath}/rolls/${encodeURIComponent(messageId)}`),
+      apiRequest('GET', `${gPath}/rolls/${encodeURIComponent(messageId)}/actions`)
+    ]);
+    if (!msgRes.ok) {
+      return { ok: false, error: msgRes.error || 'Roll posted, but could not fetch result.' };
+    }
+    const result = convertRpgsRollToResult(msgRes.data, actRes.ok ? actRes.data : null, counts, manual, genesysDiceDefs);
+    return { ok: true, messageId, result };
+  }
+
+  async function rerollSingleDie({ messageId, dieIndex, counts = {}, manual = {}, genesysDiceDefs = null } = {}) {
+    if (!connected || !config.gameId) {
+      return { ok: false, error: 'RPG Sessions is not connected.' };
+    }
+    if (!messageId || !Number.isInteger(Number(dieIndex))) {
+      return { ok: false, error: 'Missing RPG Sessions roll messageId or dieIndex.' };
+    }
+    const gPath = `/api/v1/game/${encodeURIComponent(config.gameId)}`;
+    const actPostRes = await apiRequest('POST', `${gPath}/rolls/${encodeURIComponent(messageId)}/actions`, {
+      operationId: generateUuid(),
+      action: 'reroll',
+      mode: 'single',
+      dieIndex: Number(dieIndex)
+    });
+    if (!actPostRes.ok) {
+      return { ok: false, error: actPostRes.error || 'Could not reroll die in RPG Sessions.' };
+    }
+    const newMsgId = actPostRes.data?.messageId;
+    if (!newMsgId) {
+      return { ok: false, error: 'Reroll did not return an updated roll message.' };
+    }
+    const [msgRes, actRes] = await Promise.all([
+      apiRequest('GET', `${gPath}/rolls/${encodeURIComponent(newMsgId)}`),
+      apiRequest('GET', `${gPath}/rolls/${encodeURIComponent(newMsgId)}/actions`)
+    ]);
+    if (!msgRes.ok) {
+      return { ok: false, error: msgRes.error || 'Rerolled, but could not fetch updated result.' };
+    }
+    const result = convertRpgsRollToResult(msgRes.data, actRes.ok ? actRes.data : null, counts, manual, genesysDiceDefs);
+    return { ok: true, messageId: newMsgId, result };
+  }
+
+  // ===== #2 CHANNELS & CHAT MESSAGES =====
+  async function fetchChannels() {
+    if (!connected || !config.gameId) {
+      return { ok: false, channels: [], error: 'RPG Sessions is not connected.' };
+    }
+    const res = await apiRequest('GET', `/api/v1/game/${encodeURIComponent(config.gameId)}/rolls/context`);
+    if (!res.ok) {
+      return { ok: false, channels: cachedChannels.slice(), error: res.error };
+    }
+    cachedChannels = Array.isArray(res.data?.channels) ? res.data.channels : [];
+    emitStatus();
+    return { ok: true, channels: cachedChannels.slice() };
+  }
+
+  async function postChatMessage({ text, channelId = undefined, isPrivate = false } = {}) {
+    if (!connected || !config.gameId) {
+      return { ok: false, error: 'RPG Sessions is not connected.' };
+    }
+    let messageText = String(text || '').trim();
+    if (!messageText) {
+      return { ok: false, error: 'Cannot post an empty message.' };
+    }
+    if (messageText.length > 3990) {
+      messageText = `${messageText.slice(0, 3975)}\n…(truncated)`;
+    }
+    const effChan = channelId !== undefined ? String(channelId || '').trim() : config.channelId;
+    const payload = { messageText };
+    if (effChan) payload.channelId = effChan;
+    if (isPrivate) payload.isPrivate = true;
+
+    const res = await apiRequest('POST', `/api/v1/game/${encodeURIComponent(config.gameId)}/messages`, payload);
+    if (!res.ok) {
+      return { ok: false, error: res.error || 'Failed to post message to RPG Sessions.' };
+    }
+    return { ok: true, message: res.data };
+  }
+
+  async function postChatChunks({ text, channelId = undefined, isPrivate = false, maxChunks = 4 } = {}) {
+    const raw = String(text || '').trim();
+    if (!raw) return { ok: false, error: 'Cannot post an empty message.' };
+    const limit = 3800;
+    const chunks = [];
+    if (raw.length <= limit) {
+      chunks.push(raw);
+    } else {
+      const lines = raw.split('\n');
+      let cur = '';
+      for (const line of lines) {
+        const candidate = cur ? `${cur}\n${line}` : line;
+        if (candidate.length > limit) {
+          if (cur) chunks.push(cur);
+          if (line.length > limit) {
+            chunks.push(line.slice(0, limit - 12) + '…(cont)');
+            cur = '';
+          } else {
+            cur = line;
+          }
+          if (chunks.length >= maxChunks) break;
+        } else {
+          cur = candidate;
+        }
+      }
+      if (cur && chunks.length < maxChunks) chunks.push(cur);
+      if (chunks.length === maxChunks && raw.length > chunks.join('\n').length + 20) {
+        chunks[chunks.length - 1] = `${chunks[chunks.length - 1].slice(0, limit - 40)}\n…(remaining lines omitted — use Export .md)`;
+      }
+    }
+
+    let posted = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      const prefix = chunks.length > 1 ? `*(Part ${i + 1}/${chunks.length})*\n` : '';
+      const res = await postChatMessage({ text: prefix + chunks[i], channelId, isPrivate });
+      if (!res.ok) {
+        return { ok: false, posted, total: chunks.length, error: res.error };
+      }
+      posted += 1;
+    }
+    return { ok: true, posted, total: chunks.length };
+  }
+
+  // ===== #3 ROSTER, CHARACTER SHEETS & CRIT WRITE-BACK =====
+  async function fetchRoster() {
+    if (!connected || !config.gameId) {
+      return { ok: false, roster: [], error: 'RPG Sessions is not connected.' };
+    }
+    const res = await apiRequest(
+      'GET',
+      `/api/v1/game/${encodeURIComponent(config.gameId)}/roster?kind=character&view=gm&limit=100&imageWidth=96`
+    );
+    if (!res.ok) {
+      return { ok: false, roster: cachedRoster.slice(), error: res.error };
+    }
+    cachedRoster = Array.isArray(res.data?.data) ? res.data.data : [];
+    emitStatus();
+    return { ok: true, roster: cachedRoster.slice() };
+  }
+
+  async function fetchCharacterDetail(characterId) {
+    if (!connected || !config.gameId) {
+      return { ok: false, error: 'RPG Sessions is not connected.' };
+    }
+    if (!characterId) {
+      return { ok: false, error: 'Missing character ID.' };
+    }
+    const res = await apiRequest(
+      'GET',
+      `/api/v1/game/${encodeURIComponent(config.gameId)}/character/${encodeURIComponent(characterId)}?view=gm&detail=true&imageWidth=96`
+    );
+    if (!res.ok) {
+      return { ok: false, error: res.error || 'Could not load character sheet.' };
+    }
+    return { ok: true, character: res.data };
+  }
+
+  async function addCriticalInjuryToCharacter(characterId, { name, description = '', severity = 1 } = {}) {
+    if (!connected) {
+      return { ok: false, error: 'RPG Sessions is not connected.' };
+    }
+    if (!characterId) {
+      return { ok: false, error: 'Character is not linked to an RPG Sessions sheet.' };
+    }
+    const custom = {
+      name: String(name || 'Battlefield Decapitation (Mass Combat)').trim(),
+      description: String(description || 'Inflicted during Mass Combat in Bellum Gloriosum.').trim(),
+      severity: Math.max(1, Math.min(5, Math.round(Number(severity) || 1)))
+    };
+    const res = await apiRequest(
+      'POST',
+      `/api/v1/characters/${encodeURIComponent(characterId)}/critical_injury`,
+      { custom }
+    );
+    if (!res.ok) {
+      return { ok: false, error: res.error || 'Failed to add Critical Injury on RPG Sessions.' };
+    }
+    return { ok: true, data: res.data };
   }
 
   // ===== RATE-LIMIT AWARE SCHEDULER =====
@@ -527,7 +927,7 @@
     visibilityBound = true;
   }
 
-  // ===== CONNECT / DISCONNECT / SYNC =====
+  // ===== CONNECT / DISCONNECT / STORY POINT SYNC =====
   async function connect(opts = {}) {
     const prevConnected = connected;
     clearPollTimer();
@@ -543,6 +943,11 @@
       gameId: opts.gameId !== undefined ? opts.gameId : config.gameId,
       gameName: opts.gameName !== undefined ? opts.gameName : config.gameName,
       pollIntervalSec: opts.pollIntervalSec !== undefined ? opts.pollIntervalSec : config.pollIntervalSec,
+      rollInRpgs: opts.rollInRpgs !== undefined ? opts.rollInRpgs : config.rollInRpgs,
+      autoPostChat: opts.autoPostChat !== undefined ? opts.autoPostChat : config.autoPostChat,
+      autoSyncSheets: opts.autoSyncSheets !== undefined ? opts.autoSyncSheets : config.autoSyncSheets,
+      channelId: opts.channelId !== undefined ? opts.channelId : config.channelId,
+      channelName: opts.channelName !== undefined ? opts.channelName : config.channelName,
       autoConnect: true
     });
 
@@ -561,7 +966,6 @@
       return { ok: false, error: errorMsg };
     }
 
-    // Best-effort account metadata lookup if missing
     if (!me) {
       const meRes = await apiRequest('GET', '/api/v1/me');
       if (meRes.ok) {
@@ -577,7 +981,6 @@
       }
     }
 
-    // Pull initial pool — RPG Sessions is source of truth on initial connect
     const poolRes = await apiRequest('GET', `/api/v1/game/${encodeURIComponent(config.gameId)}/destiny-pool`);
     if (!poolRes.ok) {
       errorMsg = poolRes.error;
@@ -590,7 +993,7 @@
     const pool = {
       lightSide: Math.max(0, Math.round(Number(poolRes.data?.lightSide) || 0)),
       darkSide: Math.max(0, Math.round(Number(poolRes.data?.darkSide) || 0)),
-      total: Math.max(0, Math.round(Number(poolRes.data?.total) || 0))
+      total: 0
     };
     pool.total = pool.lightSide + pool.darkSide;
 
@@ -601,7 +1004,7 @@
     backoffUntil = 0;
     const scopes = Array.isArray(me?.scopes) ? me.scopes : [];
     errorMsg = scopes.length && !scopes.includes('write')
-      ? 'Read-only token (missing "write" scope) — flips in Bellum Gloriosum will not push back.'
+      ? 'Read-only token (missing "write" scope) — flips, rolls, and chat posts will not push back.'
       : '';
 
     bindVisibilityListener();
@@ -611,6 +1014,14 @@
     computeEffectivePollMs();
     scheduleNextPoll();
     emitStatus();
+
+    // Non-blocking hydration of channels, roster, and optional linked character sheets
+    Promise.allSettled([fetchChannels(), fetchRoster()]).then(() => {
+      if (connected && config.autoSyncSheets && typeof callbacks.onConnectedExtras === 'function') {
+        callbacks.onConnectedExtras({ isAuto: Boolean(opts.isAuto) });
+      }
+    });
+
     return { ok: true, pool: { ...pool }, reconnected: prevConnected, gameName: config.gameName };
   }
 
@@ -656,7 +1067,6 @@
       return res;
     }
 
-    // Discard stale GET if a local/Player write was queued while this poll was in flight
     if (writeEpoch !== epochAtStart || pendingTarget != null) {
       scheduleNextPoll();
       return { ok: true, discarded: true };
@@ -672,7 +1082,7 @@
     lastSyncedPool = pool;
     const scopes = Array.isArray(me?.scopes) ? me.scopes : [];
     errorMsg = scopes.length && !scopes.includes('write')
-      ? 'Read-only token (missing "write" scope) — flips in Bellum Gloriosum will not push back.'
+      ? 'Read-only token (missing "write" scope) — flips, rolls, and chat posts will not push back.'
       : '';
 
     const localCounts = typeof callbacks.getStoryPoints === 'function'
@@ -772,6 +1182,7 @@
     callbacks.hasGmAuthority = cb.hasGmAuthority || null;
     callbacks.onRemotePool = cb.onRemotePool || null;
     callbacks.onStatusChange = cb.onStatusChange || null;
+    callbacks.onConnectedExtras = cb.onConnectedExtras || null;
     loadConfig();
     const isGmAuth = typeof callbacks.hasGmAuthority === 'function' ? callbacks.hasGmAuthority() : false;
     if (isGmAuth && config.autoConnect && config.token && config.gameId) {
@@ -788,12 +1199,23 @@
     pollOnce,
     notifyLocalStoryPoints,
     fetchAccountAndGames,
+    fetchChannels,
+    fetchRoster,
+    fetchCharacterDetail,
+    submitDiceRoll,
+    rerollSingleDie,
+    postChatMessage,
+    postChatChunks,
+    addCriticalInjuryToCharacter,
     getStatus,
     getConfig,
     savePartialConfig,
     isConnected,
     countStoryPoints,
     reconcileStoryPointsArray,
-    computePoolOperations
+    computePoolOperations,
+    buildDiceTypesArray,
+    convertRpgsRollToResult,
+    mapCharacterSheetToBellum
   };
 })();
