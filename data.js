@@ -357,6 +357,56 @@ window.BELLUM_DATA = (() => {
     }
   };
 
+  // Genesys / Embers of the Imperium Characteristics & Default Skills
+  const GENESYS_CHARACTERISTICS = [
+    { key: 'brawn', label: 'Brawn', abbr: 'Br' },
+    { key: 'agility', label: 'Agility', abbr: 'Ag' },
+    { key: 'intellect', label: 'Intellect', abbr: 'Int' },
+    { key: 'cunning', label: 'Cunning', abbr: 'Cun' },
+    { key: 'willpower', label: 'Willpower', abbr: 'Will' },
+    { key: 'presence', label: 'Presence', abbr: 'Pr' }
+  ];
+
+  const DEFAULT_GENESYS_SKILLS = [
+    // General
+    { name: 'Astrogation', characteristic: 'intellect', category: 'General' },
+    { name: 'Athletics', characteristic: 'brawn', category: 'General' },
+    { name: 'Computers (Hacking)', characteristic: 'intellect', category: 'General' },
+    { name: 'Computers (Sysops)', characteristic: 'intellect', category: 'General' },
+    { name: 'Cool', characteristic: 'presence', category: 'General' },
+    { name: 'Coordination', characteristic: 'agility', category: 'General' },
+    { name: 'Discipline', characteristic: 'willpower', category: 'General' },
+    { name: 'Mechanics', characteristic: 'intellect', category: 'General' },
+    { name: 'Medicine', characteristic: 'intellect', category: 'General' },
+    { name: 'Operating', characteristic: 'intellect', category: 'General' },
+    { name: 'Perception', characteristic: 'cunning', category: 'General' },
+    { name: 'Piloting', characteristic: 'agility', category: 'General' },
+    { name: 'Resilience', characteristic: 'brawn', category: 'General' },
+    { name: 'Skullduggery', characteristic: 'cunning', category: 'General' },
+    { name: 'Stealth', characteristic: 'agility', category: 'General' },
+    { name: 'Streetwise', characteristic: 'cunning', category: 'General' },
+    { name: 'Survival', characteristic: 'cunning', category: 'General' },
+    { name: 'Vigilance', characteristic: 'willpower', category: 'General' },
+    // Social
+    { name: 'Charm', characteristic: 'presence', category: 'Social' },
+    { name: 'Coercion', characteristic: 'willpower', category: 'Social' },
+    { name: 'Deception', characteristic: 'cunning', category: 'Social' },
+    { name: 'Leadership', characteristic: 'presence', category: 'Social' },
+    { name: 'Negotiation', characteristic: 'presence', category: 'Social' },
+    // Combat
+    { name: 'Brawl', characteristic: 'brawn', category: 'Combat' },
+    { name: 'Gunnery', characteristic: 'agility', category: 'Combat' },
+    { name: 'Melee', characteristic: 'brawn', category: 'Combat' },
+    { name: 'Ranged (Heavy)', characteristic: 'agility', category: 'Combat' },
+    { name: 'Ranged (Light)', characteristic: 'agility', category: 'Combat' },
+    // Knowledge
+    { name: 'Knowledge (Culture)', characteristic: 'intellect', category: 'Knowledge' },
+    { name: 'Knowledge (Science)', characteristic: 'intellect', category: 'Knowledge' },
+    { name: 'Knowledge (The Galaxy)', characteristic: 'intellect', category: 'Knowledge' },
+    { name: 'Knowledge (Underworld)', characteristic: 'intellect', category: 'Knowledge' },
+    { name: 'Knowledge (Warfare)', characteristic: 'intellect', category: 'Knowledge' }
+  ];
+
   // Dynamic Character & Nemesis Ability Registry Constants
   const ABILITY_TRIGGER_LABELS = {
     travel: 'Travel',
@@ -973,6 +1023,8 @@ window.BELLUM_DATA = (() => {
     NEUROGLAIVE_BADGE,
     FACTION_HOME_SYSTEMS,
     GENESYS_DICE,
+    GENESYS_CHARACTERISTICS,
+    DEFAULT_GENESYS_SKILLS,
     MASS_COMBAT_TALENTS,
     ABILITY_TRIGGER_LABELS,
     ABILITY_EFFECT_OPTIONS,

@@ -249,10 +249,43 @@
         defaultAbilities = ['neuroglaive_counter'];
       }
     }
+    const rawChars = ch.characteristics && typeof ch.characteristics === 'object' ? ch.characteristics : {};
+    const characteristics = {};
+    ['brawn', 'agility', 'intellect', 'cunning', 'willpower', 'presence'].forEach(ck => {
+      const v = Number(rawChars[ck]);
+      characteristics[ck] = Number.isFinite(v) && rawChars[ck] !== undefined && rawChars[ck] !== null && v > 0
+        ? Math.max(1, Math.min(6, Math.round(v)))
+        : 2;
+    });
+    const skills = {};
+    let leadershipFromSkills = null;
+    if (ch.skills && typeof ch.skills === 'object') {
+      Object.entries(ch.skills).forEach(([k, v]) => {
+        const cleanName = String(k || '').trim();
+        if (!cleanName) return;
+        const r = Math.max(0, Math.min(5, Math.round(Number(v) || 0)));
+        if (cleanName.toLowerCase() === 'leadership') {
+          leadershipFromSkills = Math.max(leadershipFromSkills || 0, r);
+          if (r > 0) skills.Leadership = leadershipFromSkills;
+        } else if (cleanName.toLowerCase() === 'medicine') {
+          if (r > 0) skills.Medicine = Math.max(skills.Medicine || 0, r);
+        } else if (r > 0) {
+          skills[cleanName] = r;
+        }
+      });
+    }
+    const leadershipRanks = leadershipFromSkills !== null
+      ? leadershipFromSkills
+      : Math.max(0, Math.min(5, Math.round(Number(ch.leadershipRanks) || 0)));
+    if (leadershipRanks > 0) skills.Leadership = leadershipRanks;
     const base = {
       ...ch,
       faction: ch.faction || fallbackFaction,
-      leadershipRanks: Math.max(0, Math.min(5, Math.round(Number(ch.leadershipRanks) || 0))),
+      characteristics,
+      skills,
+      skillCharacteristics: ch.skillCharacteristics && typeof ch.skillCharacteristics === 'object' ? { ...ch.skillCharacteristics } : {},
+      rpgsSkillPools: ch.rpgsSkillPools && typeof ch.rpgsSkillPools === 'object' ? clone(ch.rpgsSkillPools) : {},
+      leadershipRanks,
       talents: ch.talents && typeof ch.talents === 'object' ? { ...ch.talents } : {},
       abilities: Array.isArray(ch.abilities) ? [...ch.abilities] : defaultAbilities,
       criticalInjuries: Math.max(0, Math.round(Number(ch.criticalInjuries) || 0)),
@@ -348,8 +381,8 @@
     }
     if (!state.talentUses || typeof state.talentUses !== 'object') state.talentUses = {};
     if (!state.regionCombatMods || typeof state.regionCombatMods !== 'object') state.regionCombatMods = {};
-    state.pcs = state.pcs.map(p => (Array.isArray(p.abilities) && p.talents ? p : normalizeCharacterRecord(p, 'allied', false)));
-    state.nemeses = state.nemeses.map(n => (Array.isArray(n.abilities) && n.talents ? n : normalizeCharacterRecord(n, n.faction || 'mahact', true)));
+    state.pcs = state.pcs.map(p => (Array.isArray(p.abilities) && p.talents && p.characteristics && p.skills ? p : normalizeCharacterRecord(p, 'allied', false)));
+    state.nemeses = state.nemeses.map(n => (Array.isArray(n.abilities) && n.talents && n.characteristics && n.skills ? n : normalizeCharacterRecord(n, n.faction || 'mahact', true)));
   }
 
   function getActivePcs() {
@@ -378,6 +411,82 @@
 
   function charHasTalent(ch, talentId) {
     return Boolean(ch && ch.talents && Number(ch.talents[talentId] || 0) > 0);
+  }
+
+  function normSkillKey(name) {
+    return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
+  function getCharacterSkillRank(ch, skillName) {
+    const target = normSkillKey(skillName);
+    if (!target || !ch) return 0;
+    if (ch.skills && typeof ch.skills === 'object') {
+      for (const [k, v] of Object.entries(ch.skills)) {
+        if (normSkillKey(k) === target) {
+          return Math.max(0, Math.min(5, Math.round(Number(v) || 0)));
+        }
+      }
+    }
+    if (target === 'leadership') {
+      return Math.max(0, Math.min(5, Math.round(Number(ch.leadershipRanks) || 0)));
+    }
+    return 0;
+  }
+
+  function getDefaultSkillCharacteristic(skillName, fallback = 'intellect') {
+    const target = normSkillKey(skillName);
+    const def = (D.DEFAULT_GENESYS_SKILLS || []).find(s => normSkillKey(s.name) === target);
+    return def?.characteristic || fallback;
+  }
+
+  function computeCharacterSkillPool(ch, skillName, defaultCharKey = 'intellect') {
+    const target = normSkillKey(skillName);
+    let charKey = '';
+    if (ch?.skillCharacteristics && typeof ch.skillCharacteristics === 'object') {
+      for (const [k, v] of Object.entries(ch.skillCharacteristics)) {
+        if (normSkillKey(k) === target && v) {
+          charKey = String(v).toLowerCase();
+          break;
+        }
+      }
+    }
+    if (!charKey) charKey = getDefaultSkillCharacteristic(skillName, defaultCharKey);
+    const rawCharVal = Number(ch?.characteristics?.[charKey]);
+    const charVal = Number.isFinite(rawCharVal) && rawCharVal > 0
+      ? Math.max(1, Math.min(6, Math.round(rawCharVal)))
+      : 2;
+    const ranks = getCharacterSkillRank(ch, skillName);
+    const proficiency = Math.min(charVal, ranks);
+    const ability = Math.abs(charVal - ranks);
+    let boost = 0;
+    let setback = 0;
+    if (ch?.rpgsSkillPools && typeof ch.rpgsSkillPools === 'object') {
+      for (const [k, rp] of Object.entries(ch.rpgsSkillPools)) {
+        if (normSkillKey(k) === target && rp && typeof rp === 'object') {
+          boost = Math.max(0, Math.round(Number(rp.boost) || 0));
+          setback = Math.max(0, Math.round(Number(rp.setback) || 0));
+          break;
+        }
+      }
+    }
+    return { proficiency, ability, boost, setback, charKey, charVal, ranks };
+  }
+
+  function formatRegionLabel(regionId) {
+    const reg = getRegion(regionId);
+    return reg && reg.name ? `${reg.id} (${reg.name})` : String(regionId || '');
+  }
+
+  function stripHtmlPlain(html) {
+    return String(html || '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   function getAllCharactersByIds(ids = []) {
@@ -1294,6 +1403,29 @@
     return lines.join('\n');
   }
 
+  function formatRegionCasualtiesMarkdown({ regionId, summaryLines = [], spendLines = [], fleetChanges = [], pNum = null } = {}) {
+    const lines = [
+      `### ⚔ ${formatRegionLabel(regionId)} — Casualties & Spends${pNum ? ` (Phase ${pNum})` : ''}`
+    ];
+    if (Array.isArray(summaryLines) && summaryLines.length) {
+      summaryLines.forEach(sl => {
+        const plain = stripHtmlPlain(sl);
+        if (plain) lines.push(`> ${plain}`);
+      });
+    }
+    if (Array.isArray(spendLines) && spendLines.length) {
+      lines.push('- **Spends & Abilities:**');
+      spendLines.forEach(sp => {
+        const plain = stripHtmlPlain(sp);
+        if (plain) lines.push(`  - ${plain}`);
+      });
+    }
+    if (Array.isArray(fleetChanges) && fleetChanges.length) {
+      lines.push(`- **Fleet Changes:** ${fleetChanges.join(', ')}`);
+    }
+    return lines.join('\n');
+  }
+
   function formatPhaseSummaryMarkdown(pNum, stepSummaries = [], dayInfoText = '', arrivedNames = []) {
     const curS = Number(state.meta.session) || 39;
     const lines = [
@@ -1318,6 +1450,18 @@
           const flipTxt = ss.flippedIds?.length ? ` · Captured: ${ss.flippedIds.join(', ')} → ${winShort}` : '';
           lines.push(`- **${ss.regionId} (${regName}):** Winner **${winShort}**${flipTxt}`);
         }
+        if (Array.isArray(ss.fleetChanges) && ss.fleetChanges.length) {
+          lines.push(`  - **Fleets:** ${ss.fleetChanges.join(', ')}`);
+        }
+        if (Array.isArray(ss.unlockedFleets) && ss.unlockedFleets.length) {
+          lines.push(`  - **Unlocked:** ${ss.unlockedFleets.join(', ')}`);
+        }
+        if (ss.devoured) {
+          lines.push(`  - **Devoured:** Region permanently devoured by Vuil'raith`);
+        }
+        if (Array.isArray(ss.spendLines) && ss.spendLines.length) {
+          lines.push(`  - **Spends & Abilities:** ${ss.spendLines.map(stripHtmlPlain).filter(Boolean).join('; ')}`);
+        }
       });
     }
     const counts = getStoryPointCounts();
@@ -1339,7 +1483,37 @@
   function applyMappedSheetToChar(ch, mapped) {
     if (!ch || !mapped) return false;
     ch.portraitUrl = mapped.portraitUrl || ch.portraitUrl || '';
-    ch.leadershipRanks = Math.max(0, Math.min(5, Math.round(Number(mapped.leadershipRanks) || 0)));
+    const nextChars = {};
+    const prevChars = ch.characteristics && typeof ch.characteristics === 'object' ? ch.characteristics : {};
+    ['brawn', 'agility', 'intellect', 'cunning', 'willpower', 'presence'].forEach(ck => {
+      const mVal = Number(mapped.characteristics?.[ck]);
+      const pVal = Number(prevChars[ck]);
+      if (Number.isFinite(mVal) && mVal > 0) nextChars[ck] = Math.max(1, Math.min(6, Math.round(mVal)));
+      else if (Number.isFinite(pVal) && pVal > 0) nextChars[ck] = Math.max(1, Math.min(6, Math.round(pVal)));
+      else nextChars[ck] = 2;
+    });
+    ch.characteristics = nextChars;
+    const nextSkills = {};
+    if (mapped.skills && typeof mapped.skills === 'object') {
+      Object.entries(mapped.skills).forEach(([k, v]) => {
+        const clean = String(k || '').trim();
+        const r = Math.max(0, Math.min(5, Math.round(Number(v) || 0)));
+        if (!clean) return;
+        if (clean.toLowerCase() === 'leadership') {
+          if (r > 0) nextSkills.Leadership = Math.max(nextSkills.Leadership || 0, r);
+        } else if (clean.toLowerCase() === 'medicine') {
+          if (r > 0) nextSkills.Medicine = Math.max(nextSkills.Medicine || 0, r);
+        } else if (r > 0) {
+          nextSkills[clean] = r;
+        }
+      });
+    }
+    ch.leadershipRanks = Math.max(0, Math.min(5, Math.round(Number(mapped.leadershipRanks ?? nextSkills.Leadership) || 0)));
+    if (ch.leadershipRanks > 0) nextSkills.Leadership = ch.leadershipRanks;
+    else delete nextSkills.Leadership;
+    ch.skills = nextSkills;
+    ch.skillCharacteristics = { ...(mapped.skillCharacteristics || {}) };
+    ch.rpgsSkillPools = clone(mapped.skillDicePools || {});
     ch.criticalInjuries = Math.max(0, Math.round(Number(mapped.criticalInjuries) || 0));
     ch.rpgsCritNames = Array.isArray(mapped.critNames) ? mapped.critNames : [];
     ch.rpgsVitals = {
@@ -4465,8 +4639,21 @@
           hiddenFromPlayers: isNem ? true : false
         }
       : clone(existing);
+    const normDraft = normalizeCharacterRecord(draft, isNem ? (draft.faction || 'mahact') : 'allied', isNem);
+    Object.assign(draft, normDraft);
 
     const gmIdentity = !readOnly && gm;
+
+    const charDefs = D.GENESYS_CHARACTERISTICS || [
+      { key: 'brawn', label: 'Brawn', abbr: 'Br' },
+      { key: 'agility', label: 'Agility', abbr: 'Ag' },
+      { key: 'intellect', label: 'Intellect', abbr: 'Int' },
+      { key: 'cunning', label: 'Cunning', abbr: 'Cun' },
+      { key: 'willpower', label: 'Willpower', abbr: 'Will' },
+      { key: 'presence', label: 'Presence', abbr: 'Pr' }
+    ];
+    const medRanksInit = getCharacterSkillRank(draft, 'Medicine');
+    const medPoolInit = computeCharacterSkillPool(draft, 'Medicine', 'intellect');
 
     const talentDefs = Object.values(D.MASS_COMBAT_TALENTS || {});
     const abilityDefs = state.characterAbilities || [];
@@ -4498,7 +4685,7 @@
           <div class="rpgs-link-box">
             <div class="flex-between wrap" style="gap:6px;">
               <span class="form-label" style="margin:0;color:#BAE6FD;">RPG Sessions Sheet Link (Optional)</span>
-              <span class="muted mono" style="font-size:9px;" id="ch-rpgs-sync-note">${draft.rpgsLastSyncAt ? `Last synced ${new Date(draft.rpgsLastSyncAt).toLocaleTimeString()}` : 'Pulls Leadership, Talents, Crits & Portrait'}</span>
+              <span class="muted mono" style="font-size:9px;" id="ch-rpgs-sync-note">${draft.rpgsLastSyncAt ? `Last synced ${new Date(draft.rpgsLastSyncAt).toLocaleTimeString()}` : 'Pulls Characteristics, Skills, Talents, Crits & Portrait'}</span>
             </div>
             <div class="flex-row wrap" style="gap:5px;">
               <select id="ch-rpgs-link" class="form-select" style="flex:1;min-width:180px;">${buildRosterOpts(draft.rpgsCharId || '')}</select>
@@ -4545,6 +4732,14 @@
             <input type="number" id="ch-lead" class="form-input" min="0" max="5" value="${draft.leadershipRanks || 0}" ${readOnly ? 'disabled' : ''} />
           </div>
           <div class="form-field">
+            <label class="form-label" for="ch-int">Intellect (1–6, Medicine)</label>
+            <input type="number" id="ch-int" class="form-input" min="1" max="6" value="${draft.characteristics.intellect || 2}" ${readOnly ? 'disabled' : ''} />
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="ch-med">Medicine Ranks (0–5) <span id="ch-med-pool-preview" class="mono muted" style="font-size:9.5px;margin-left:4px;">(${medPoolInit.proficiency}Y ${medPoolInit.ability}G)</span></label>
+            <input type="number" id="ch-med" class="form-input" min="0" max="5" value="${medRanksInit}" ${readOnly ? 'disabled' : ''} />
+          </div>
+          <div class="form-field">
             <label class="form-label" for="ch-crit">Critical Injuries</label>
             <input type="number" id="ch-crit" class="form-input" min="0" max="10" value="${draft.criticalInjuries || 0}" ${readOnly ? 'disabled' : ''} />
           </div>
@@ -4564,6 +4759,31 @@
               </label>
             </div>` : ''}
         </div>
+
+        <details class="ch-stats-details" id="ch-stats-details">
+          <summary>
+            <span class="form-label" style="margin:0;">All Characteristics &amp; Skill Ranks</span>
+            <span id="ch-stats-summary" class="muted mono" style="font-size:9.5px;"></span>
+          </summary>
+          <div class="ch-char-grid">
+            ${charDefs.map(c => `
+              <div class="ch-char-box">
+                <label for="ch-char-${c.key}" title="${esc(c.label)}">${esc(c.abbr)}</label>
+                <input type="number" id="ch-char-${c.key}" class="form-input mono" min="1" max="6" value="${draft.characteristics[c.key] || 2}" data-ch-char="${c.key}" ${readOnly ? 'disabled' : ''} />
+              </div>`).join('')}
+          </div>
+          <div id="ch-skills-grid-wrap"></div>
+          ${!readOnly ? `
+            <div class="ch-custom-skill-bar">
+              <span class="muted" style="font-size:9.5px;font-weight:700;">Add Custom Skill:</span>
+              <input type="text" id="ch-custom-skill-name" class="form-input" placeholder="e.g., Knowledge (Lore)" style="flex:1;min-width:130px;padding:2px 6px;font-size:10.5px;" />
+              <select id="ch-custom-skill-char" class="form-select" style="width:auto;padding:2px 6px;font-size:10px;">
+                ${charDefs.map(c => `<option value="${c.key}">${esc(c.abbr)}</option>`).join('')}
+              </select>
+              <input type="number" id="ch-custom-skill-rank" class="form-input mono" min="0" max="5" value="1" style="width:44px;padding:2px 4px;font-size:10.5px;" />
+              <button type="button" class="btn btn-xs btn-cyan" id="ch-custom-skill-add">+ Add</button>
+            </div>` : ''}
+        </details>
 
         <div class="form-field">
           <label class="form-label">Mass Combat Talents ${readOnly ? '' : '(Editable by ' + (isNem ? 'GM' : 'GM & Players') + ')'}</label>
@@ -4620,6 +4840,197 @@
         const regBtn = body.querySelector('#ch-open-ab-reg');
         if (regBtn) regBtn.addEventListener('click', openAbilityRegistryModal);
 
+        const charAbbrByKey = Object.fromEntries(charDefs.map(c => [c.key, c.abbr]));
+        const setSkillRankInDraft = (skillName, rank, charKey = '') => {
+          const clean = String(skillName || '').trim();
+          const nk = normSkillKey(clean);
+          if (!nk) return;
+          const r = Math.max(0, Math.min(5, Math.round(Number(rank) || 0)));
+          const canonical = nk === 'leadership' ? 'Leadership' : (nk === 'medicine' ? 'Medicine' : clean);
+          // Remove any differently-cased duplicate
+          Object.keys(draft.skills).forEach(existingKey => {
+            if (normSkillKey(existingKey) === nk && existingKey !== canonical) {
+              delete draft.skills[existingKey];
+            }
+          });
+          if (r > 0) draft.skills[canonical] = r;
+          else delete draft.skills[canonical];
+          if (nk === 'leadership') draft.leadershipRanks = r;
+          if (charKey) {
+            Object.keys(draft.skillCharacteristics).forEach(ek => {
+              if (normSkillKey(ek) === nk && ek !== canonical) delete draft.skillCharacteristics[ek];
+            });
+            draft.skillCharacteristics[canonical] = String(charKey).toLowerCase();
+          }
+        };
+
+        const findCharKeyForSkill = (skillName, fallback = 'intellect') => {
+          const nk = normSkillKey(skillName);
+          for (const [k, v] of Object.entries(draft.skillCharacteristics || {})) {
+            if (normSkillKey(k) === nk && v) return String(v).toLowerCase();
+          }
+          return getDefaultSkillCharacteristic(skillName, fallback);
+        };
+
+        const updateMedPreview = () => {
+          const pv = body.querySelector('#ch-med-pool-preview');
+          if (!pv) return;
+          const pool = computeCharacterSkillPool(draft, 'Medicine', 'intellect');
+          const extras = [];
+          if (pool.boost > 0) extras.push(`${pool.boost}B`);
+          if (pool.setback > 0) extras.push(`${pool.setback}K`);
+          pv.textContent = `(${pool.proficiency}Y ${pool.ability}G${extras.length ? ` ${extras.join(' ')}` : ''})`;
+        };
+
+        const updateStatsSummary = () => {
+          const sumEl = body.querySelector('#ch-stats-summary');
+          if (!sumEl) return;
+          const charStr = charDefs.map(c => `${c.abbr} ${draft.characteristics[c.key] || 2}`).join(' · ');
+          const trainedCount = Object.values(draft.skills || {}).filter(v => Number(v) > 0).length;
+          sumEl.textContent = `${charStr} · ${trainedCount} trained`;
+        };
+
+        const renderSkillsGrid = () => {
+          const wrap = body.querySelector('#ch-skills-grid-wrap');
+          if (!wrap) return;
+          const defaults = D.DEFAULT_GENESYS_SKILLS || [];
+          const defaultKeys = new Set(defaults.map(d => normSkillKey(d.name)));
+          const byCat = { General: [], Social: [], Combat: [], Knowledge: [], 'Custom / Setting': [] };
+          defaults.forEach(d => {
+            const cat = byCat[d.category] ? d.category : 'General';
+            byCat[cat].push({
+              name: d.name,
+              characteristic: findCharKeyForSkill(d.name, d.characteristic),
+              ranks: getCharacterSkillRank(draft, d.name)
+            });
+          });
+          Object.keys(draft.skills || {}).forEach(skName => {
+            const nk = normSkillKey(skName);
+            if (!nk || defaultKeys.has(nk)) return;
+            const ck = findCharKeyForSkill(skName, 'intellect');
+            const already = byCat['Custom / Setting'].some(x => normSkillKey(x.name) === nk);
+            if (!already) {
+              byCat['Custom / Setting'].push({
+                name: skName,
+                characteristic: ck,
+                ranks: getCharacterSkillRank(draft, skName)
+              });
+            }
+          });
+          byCat['Custom / Setting'].sort((a, b) => a.name.localeCompare(b.name));
+
+          wrap.innerHTML = Object.entries(byCat)
+            .filter(([, list]) => list.length > 0)
+            .map(([cat, list]) => `
+              <div class="ch-skill-cat-title">${esc(cat)}</div>
+              <div class="ch-skill-grid">
+                ${list.map(sk => `
+                  <div class="ch-skill-row ${sk.ranks > 0 ? 'trained' : ''}" data-ch-skill-row="${esc(normSkillKey(sk.name))}">
+                    <span class="ch-skill-label" title="${esc(sk.name)} (${esc(charAbbrByKey[sk.characteristic] || sk.characteristic)})">${esc(sk.name)} <span class="muted">(${esc(charAbbrByKey[sk.characteristic] || sk.characteristic)})</span></span>
+                    <input type="number" class="form-input mono" min="0" max="5" value="${sk.ranks}" data-ch-skill="${esc(sk.name)}" data-ch-skill-char="${esc(sk.characteristic)}" ${readOnly ? 'disabled' : ''} />
+                  </div>`).join('')}
+              </div>`).join('');
+
+          wrap.querySelectorAll('[data-ch-skill]').forEach(inp => {
+            inp.addEventListener('input', () => {
+              const skName = inp.dataset.chSkill;
+              const skChar = inp.dataset.chSkillChar || '';
+              const val = Math.max(0, Math.min(5, Math.round(Number(inp.value) || 0)));
+              setSkillRankInDraft(skName, val, skChar);
+              const row = inp.closest('.ch-skill-row');
+              if (row) row.classList.toggle('trained', val > 0);
+              const nk = normSkillKey(skName);
+              if (nk === 'leadership') {
+                const leadEl = body.querySelector('#ch-lead');
+                if (leadEl && leadEl.value !== String(val)) leadEl.value = String(val);
+              } else if (nk === 'medicine') {
+                const medEl = body.querySelector('#ch-med');
+                if (medEl && medEl.value !== String(val)) medEl.value = String(val);
+                updateMedPreview();
+              }
+              updateStatsSummary();
+            });
+          });
+          updateStatsSummary();
+          updateMedPreview();
+        };
+
+        // Top-level quick fields <-> expandable submenu two-way sync
+        const leadTopEl = body.querySelector('#ch-lead');
+        const intTopEl = body.querySelector('#ch-int');
+        const medTopEl = body.querySelector('#ch-med');
+        if (leadTopEl) {
+          leadTopEl.addEventListener('input', () => {
+            const val = Math.max(0, Math.min(5, Math.round(Number(leadTopEl.value) || 0)));
+            setSkillRankInDraft('Leadership', val, findCharKeyForSkill('Leadership', 'presence'));
+            body.querySelectorAll('[data-ch-skill]').forEach(inp => {
+              if (normSkillKey(inp.dataset.chSkill) === 'leadership') {
+                inp.value = String(val);
+                inp.closest('.ch-skill-row')?.classList.toggle('trained', val > 0);
+              }
+            });
+            updateStatsSummary();
+          });
+        }
+        if (intTopEl) {
+          intTopEl.addEventListener('input', () => {
+            const val = Math.max(1, Math.min(6, Math.round(Number(intTopEl.value) || 2)));
+            draft.characteristics.intellect = val;
+            const subInt = body.querySelector('[data-ch-char="intellect"]');
+            if (subInt && subInt.value !== String(val)) subInt.value = String(val);
+            updateMedPreview();
+            updateStatsSummary();
+          });
+        }
+        if (medTopEl) {
+          medTopEl.addEventListener('input', () => {
+            const val = Math.max(0, Math.min(5, Math.round(Number(medTopEl.value) || 0)));
+            setSkillRankInDraft('Medicine', val, findCharKeyForSkill('Medicine', 'intellect'));
+            body.querySelectorAll('[data-ch-skill]').forEach(inp => {
+              if (normSkillKey(inp.dataset.chSkill) === 'medicine') {
+                inp.value = String(val);
+                inp.closest('.ch-skill-row')?.classList.toggle('trained', val > 0);
+              }
+            });
+            updateMedPreview();
+            updateStatsSummary();
+          });
+        }
+        body.querySelectorAll('[data-ch-char]').forEach(inp => {
+          inp.addEventListener('input', () => {
+            const ck = inp.dataset.chChar;
+            const val = Math.max(1, Math.min(6, Math.round(Number(inp.value) || 2)));
+            draft.characteristics[ck] = val;
+            if (ck === 'intellect' && intTopEl && intTopEl.value !== String(val)) {
+              intTopEl.value = String(val);
+            }
+            updateMedPreview();
+            updateStatsSummary();
+          });
+        });
+
+        const addCustomSkillBtn = body.querySelector('#ch-custom-skill-add');
+        if (addCustomSkillBtn) {
+          addCustomSkillBtn.addEventListener('click', () => {
+            const nameInp = body.querySelector('#ch-custom-skill-name');
+            const charSel = body.querySelector('#ch-custom-skill-char');
+            const rankInp = body.querySelector('#ch-custom-skill-rank');
+            const rawName = String(nameInp?.value || '').trim();
+            if (!rawName) { toast('Enter a skill name first.', 'warn'); return; }
+            const ck = charSel?.value || 'intellect';
+            const r = Math.max(0, Math.min(5, Math.round(Number(rankInp?.value) || 1)));
+            setSkillRankInDraft(rawName, r, ck);
+            if (nameInp) nameInp.value = '';
+            renderSkillsGrid();
+            const nk = normSkillKey(rawName);
+            if (nk === 'leadership' && leadTopEl) leadTopEl.value = String(r);
+            if (nk === 'medicine' && medTopEl) medTopEl.value = String(r);
+            toast(`Added skill "${rawName}" (${r}).`, 'cyan');
+          });
+        }
+
+        renderSkillsGrid();
+
         // RPG Sessions Sheet Link handlers (GM only when connected)
         const rpgsSel = body.querySelector('#ch-rpgs-link');
         const rpgsLoadBtn = body.querySelector('#ch-rpgs-load-roster');
@@ -4662,8 +5073,33 @@
                 draft.rpgsCritNames = mapped.critNames || [];
                 draft.rpgsVitals = { wounds: mapped.wounds, strain: mapped.strain };
                 draft.rpgsLastSyncAt = new Date().toISOString();
-                body.querySelector('#ch-lead').value = String(mapped.leadershipRanks);
+                if (mapped.characteristics && typeof mapped.characteristics === 'object') {
+                  charDefs.forEach(c => {
+                    const mv = Number(mapped.characteristics[c.key]);
+                    if (Number.isFinite(mv) && mv > 0) draft.characteristics[c.key] = Math.max(1, Math.min(6, Math.round(mv)));
+                  });
+                }
+                const nextSkills = {};
+                Object.entries(mapped.skills || {}).forEach(([k, v]) => {
+                  const r = Math.max(0, Math.min(5, Math.round(Number(v) || 0)));
+                  if (r > 0) nextSkills[k] = r;
+                });
+                draft.skills = nextSkills;
+                draft.skillCharacteristics = { ...(mapped.skillCharacteristics || {}) };
+                draft.rpgsSkillPools = clone(mapped.skillDicePools || {});
+                draft.leadershipRanks = Math.max(0, Math.min(5, Math.round(Number(mapped.leadershipRanks) || 0)));
+                if (draft.leadershipRanks > 0) draft.skills.Leadership = draft.leadershipRanks;
+
+                if (leadTopEl) leadTopEl.value = String(draft.leadershipRanks);
+                if (intTopEl) intTopEl.value = String(draft.characteristics.intellect || 2);
+                const pulledMed = getCharacterSkillRank(draft, 'Medicine');
+                if (medTopEl) medTopEl.value = String(pulledMed);
                 body.querySelector('#ch-crit').value = String(mapped.criticalInjuries);
+                charDefs.forEach(c => {
+                  const elC = body.querySelector(`[data-ch-char="${c.key}"]`);
+                  if (elC) elC.value = String(draft.characteristics[c.key] || 2);
+                });
+                renderSkillsGrid();
                 const nameEl = body.querySelector('#ch-name');
                 if (nameEl && !nameEl.value.trim() && mapped.rpgsName) nameEl.value = mapped.rpgsName;
                 body.querySelectorAll('[data-ch-tal]').forEach(cb => {
@@ -4673,7 +5109,8 @@
                   const rInp = body.querySelector(`[data-ch-tal-rank="${tid}"]`);
                   if (rInp) rInp.value = String(val);
                 });
-                if (rpgsNote) rpgsNote.textContent = `Pulled ${mapped.rpgsName} (${Object.keys(mapped.talents).length} MC talent(s)) — click Save`;
+                const trainedN = Object.values(draft.skills).filter(v => Number(v) > 0).length;
+                if (rpgsNote) rpgsNote.textContent = `Pulled ${mapped.rpgsName} (${trainedN} skill(s), ${Object.keys(mapped.talents).length} MC talent(s)) — click Save`;
                 toast(`Pulled stats from ${mapped.rpgsName}! Click Save Changes to apply.`, 'cyan');
               }
             } else {
@@ -4755,15 +5192,44 @@
                   if (Array.isArray(draft.rpgsCritNames)) target.rpgsCritNames = draft.rpgsCritNames;
                   if (draft.rpgsVitals) target.rpgsVitals = draft.rpgsVitals;
                   if (draft.rpgsLastSyncAt) target.rpgsLastSyncAt = draft.rpgsLastSyncAt;
+                  if (draft.rpgsSkillPools) target.rpgsSkillPools = clone(draft.rpgsSkillPools);
                 } else {
                   delete target.portraitUrl;
                   delete target.rpgsCritNames;
                   delete target.rpgsVitals;
                   delete target.rpgsLastSyncAt;
+                  delete target.rpgsSkillPools;
                 }
               }
             }
-            target.leadershipRanks = Math.max(0, Math.min(5, Math.round(Number(body.querySelector('#ch-lead').value) || 0)));
+            const nextChars = {};
+            charDefs.forEach(c => {
+              const subEl = body.querySelector(`[data-ch-char="${c.key}"]`);
+              const val = subEl ? Number(subEl.value) : Number(draft.characteristics[c.key] || 2);
+              nextChars[c.key] = Math.max(1, Math.min(6, Math.round(Number.isFinite(val) ? val : 2)));
+            });
+            if (intTopEl) {
+              const topInt = Math.max(1, Math.min(6, Math.round(Number(intTopEl.value) || nextChars.intellect)));
+              nextChars.intellect = topInt;
+            }
+            target.characteristics = nextChars;
+
+            const savedSkills = {};
+            Object.entries(draft.skills || {}).forEach(([k, v]) => {
+              const r = Math.max(0, Math.min(5, Math.round(Number(v) || 0)));
+              if (r > 0) savedSkills[k] = r;
+            });
+            const leadVal = Math.max(0, Math.min(5, Math.round(Number(body.querySelector('#ch-lead').value) || 0)));
+            const medVal = Math.max(0, Math.min(5, Math.round(Number(medTopEl ? medTopEl.value : getCharacterSkillRank(draft, 'Medicine')) || 0)));
+            Object.keys(savedSkills).forEach(k => {
+              const nk = normSkillKey(k);
+              if ((nk === 'leadership' && k !== 'Leadership') || (nk === 'medicine' && k !== 'Medicine')) delete savedSkills[k];
+            });
+            if (leadVal > 0) savedSkills.Leadership = leadVal; else delete savedSkills.Leadership;
+            if (medVal > 0) savedSkills.Medicine = medVal; else delete savedSkills.Medicine;
+            target.skills = savedSkills;
+            target.skillCharacteristics = { ...(draft.skillCharacteristics || {}) };
+            target.leadershipRanks = leadVal;
             target.criticalInjuries = Math.max(0, Math.round(Number(body.querySelector('#ch-crit').value) || 0));
             const newTalents = {};
             body.querySelectorAll('[data-ch-tal]').forEach(cb => {
@@ -4786,7 +5252,7 @@
                 redactedText: 'GM took an action.'
               });
             } else {
-              addLog(`Updated ${isNem ? 'Nemesis' : 'PC'} ${target.name} (Leadership ${target.leadershipRanks}, Crit ${target.criticalInjuries}).`, {
+              addLog(`Updated ${isNem ? 'Nemesis' : 'PC'} ${target.name} (Leadership ${target.leadershipRanks}, Int ${target.characteristics.intellect}, Med ${medVal}, Crit ${target.criticalInjuries}).`, {
                 isHiddenGmMove: Boolean(isNem && target.hiddenFromPlayers),
                 redactedText: 'GM took an action.'
               });
@@ -7919,7 +8385,8 @@
       onCancel = null,
       isMassCombat = false,
       oneLastPushPcs = [],
-      onLiveUpdate = null
+      onLiveUpdate = null,
+      onCombatNote = null
     } = opts;
 
     const counts = {
@@ -8198,6 +8665,7 @@
             hEntry.succeeded = lastResult.succeeded;
           }
           addLog(`ONE LAST PUSH (${olpNames || 'PC'}): Rerolled ${def.name} die (${oldLabel} → ${newLabel}) in ${lblInp ? lblInp.value.trim() || contextLabel : contextLabel} (${rerollsUsed}/${maxRerolls}, ${rerollsUsed * 2} strain).`);
+          if (typeof onCombatNote === 'function') onCombatNote(`One Last Push (${olpNames || 'PC'}): rerolled ${def.name} (${oldLabel} → ${newLabel})`);
           toast(`One Last Push: ${def.name} ${oldLabel} → ${newLabel} (2 strain)`, 'cyan');
           saveState();
           renderRollerBody(body);
@@ -8213,6 +8681,7 @@
           counts.difficulty = Math.max(0, counts.difficulty - 1);
           state.abilityUses['R1:allied'] = 1;
           addLog(`WAR SUN DREAD STRIKE (R1, Allied): Spent 1 Story Point to remove 1 Difficulty die from ${contextLabel}.`);
+          if (typeof onCombatNote === 'function') onCombatNote('War Sun Dread Strike (R1, Allied): -1 Difficulty die (1 SP)');
           toast('War Sun Dread Strike: Removed 1 Difficulty die!', 'gold');
           saveState();
           renderAbilitiesPanel();
@@ -8585,17 +9054,26 @@
       : `<div class="muted" style="font-size:10.5px;">No active fleets currently stationed in ${esc(regionId)}.</div>`;
   }
 
-  function openFleetLossModal({ regionId, summaryLines, baseSuggestedByFaction, battleResults, spendChecklist, suggestions = [], captureSuggestion = null, onDone = null, onCancel = null, onLiveUpdate = null }) {
+  function openFleetLossModal({ regionId, summaryLines, baseSuggestedByFaction, battleResults, spendChecklist, suggestions = [], captureSuggestion = null, combatNotes = [], onDone = null, onCancel = null, onLiveUpdate = null }) {
     const c = getRegionCombatants(regionId);
+    const regLabel = formatRegionLabel(regionId);
     const pNum = getPhaseInfo(state.meta.currentDay, state.meta).phaseNum;
     const regionChars = getCharsInRegion(regionId, { includePcs: true, includeNemeses: true, respectFog: !isGM() });
     const prophetChars = getCharsInRegion(regionId, { includePcs: true, includeNemeses: false })
       .filter(p => charHasAbility(p, 'prophet_r5'));
     const surgeonPcs = getCharsInRegion(regionId, { includePcs: true, includeNemeses: false })
-      .filter(p => charHasTalent(p, 'surgeon_commander'));
+      .filter(p => charHasTalent(p, 'surgeon_commander'))
+      .sort((a, b) => {
+        const pa = computeCharacterSkillPool(a, 'Medicine', 'intellect');
+        const pb = computeCharacterSkillPool(b, 'Medicine', 'intellect');
+        return (pb.proficiency * 2 + pb.ability) - (pa.proficiency * 2 + pa.ability);
+      });
     const editableFleets = [...c.allied, ...c.mahact, ...c.vuilFleets];
     const deltas = {};
     const activePrevention = new Set();
+    const abilitySpends = [];
+    let appliedFleetChanges = [];
+    let appliedSpendLines = [];
     let spentCapture = false;
     let confirmSkip = false;
     let crisisInitiated = false;
@@ -8605,9 +9083,31 @@
     let pendingCrisisBy = null;
     let pendingCrisisCritType = null;
     let surgeonApplied = false;
+    let surgeonPcId = surgeonPcs[0]?.id || '';
     let surgeonMedProf = 0;
     let surgeonMedAbil = 2;
+    let surgeonMedBoost = 0;
+    let surgeonMedSetback = 0;
+    let surgeonMedDiff = 3;
+    let surgeonMedChal = 0;
+    let surgeonPoolHint = '';
     let surgeonRollText = '';
+    let surgeonRollRecord = null;
+    const loadSurgeonPool = pcId => {
+      const pc = surgeonPcs.find(p => p.id === pcId) || surgeonPcs[0];
+      if (!pc) return;
+      surgeonPcId = pc.id;
+      const pool = computeCharacterSkillPool(pc, 'Medicine', 'intellect');
+      surgeonMedProf = pool.proficiency;
+      surgeonMedAbil = pool.ability;
+      surgeonMedBoost = pool.boost;
+      surgeonMedSetback = pool.setback;
+      surgeonMedDiff = 3;
+      surgeonMedChal = 0;
+      const charAbbr = (D.GENESYS_CHARACTERISTICS || []).find(ch => ch.key === pool.charKey)?.abbr || pool.charKey;
+      surgeonPoolHint = `${charAbbr} ${pool.charVal} · Med ${pool.ranks}`;
+    };
+    if (surgeonPcs.length > 0) loadSurgeonPool(surgeonPcs[0].id);
     const activeCarryKeys = new Set();
     const carryoverOptions = [
       { key: 'a_boost', kind: 'allied_boost', val: 1, neg: false, btn: '+1 Boost (AA/T)', label: '+1 Boost to Allied' },
@@ -8785,19 +9285,27 @@
             <button type="button" class="btn btn-xs ${spentCapture ? 'btn-gold' : 'btn-cyan'}" id="loss-capture-toggle" ${capDisabled ? 'disabled title="No unspent Triumph/Despair remaining"' : ''}>${spentCapture ? 'Applied ✓ (Undo)' : `Use ${capCritLabel} (+1 Sector)`}</button>
           </div>` : ''}
 
-        ${surgeonPcs.length > 0 && baseSuggestedByFaction.allied !== undefined ? `
+        ${surgeonPcs.length > 0 && baseSuggestedByFaction.allied !== undefined ? (() => {
+          const surgWillRpgs = Boolean(isRpgsReady() && window.BELLUM_RPGS.getConfig().rollInRpgs !== false);
+          return `
           <div class="suggestion-card ${surgeonApplied ? 'active' : ''}" id="loss-surgeon-card" style="flex-direction:column;align-items:stretch;gap:6px;">
             <div class="flex-between wrap" style="gap:6px;">
-              <span><strong>🩺 Surgeon Commander</strong> (${esc(surgeonPcs.map(p => p.name).join(', '))}): Hard (◆◆◆) Medicine check to reduce Allied fleet casualties by <strong>1</strong>.</span>
+              <span><strong>🩺 Surgeon Commander</strong> (${esc(surgeonPcs.map(p => p.name).join(', '))}): Hard (◆◆◆) Medicine check to reduce Allied fleet casualties by <strong>1</strong>.${surgeonPoolHint ? ` <span class="muted mono" style="font-size:9.3px;">[${esc(surgeonPoolHint)}]</span>` : ''}</span>
               <button type="button" class="btn btn-xs ${surgeonApplied ? 'btn-gold' : 'btn-cyan'}" id="loss-surgeon-toggle">${surgeonApplied ? 'Applied -1 Allied Loss ✓ (Undo)' : 'Apply -1 Allied Loss (Success)'}</button>
             </div>
             <div class="flex-row wrap" style="gap:6px;font-size:10px;">
-              <label class="flex-row" style="gap:3px;">Prof (Y): <input type="number" id="surg-prof" class="form-input" min="0" max="6" value="${surgeonMedProf}" style="width:42px;padding:1px 4px;font-size:10px;" /></label>
-              <label class="flex-row" style="gap:3px;">Abil (G): <input type="number" id="surg-abil" class="form-input" min="0" max="6" value="${surgeonMedAbil}" style="width:42px;padding:1px 4px;font-size:10px;" /></label>
-              <button type="button" class="btn btn-xs" id="loss-surgeon-roll">Roll ◆◆◆ Medicine</button>
-              ${surgeonRollText ? `<span class="mono" style="font-size:9.8px;">${surgeonRollText}</span>` : ''}
+              ${surgeonPcs.length > 1 ? `<select id="surg-pc-sel" class="form-select" style="width:auto;padding:1px 4px;font-size:9.8px;">${surgeonPcs.map(p => `<option value="${esc(p.id)}" ${p.id === surgeonPcId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : ''}
+              <label class="flex-row" style="gap:3px;">Prof (Y): <input type="number" id="surg-prof" class="form-input" min="0" max="6" value="${surgeonMedProf}" style="width:40px;padding:1px 4px;font-size:10px;" /></label>
+              <label class="flex-row" style="gap:3px;">Abil (G): <input type="number" id="surg-abil" class="form-input" min="0" max="6" value="${surgeonMedAbil}" style="width:40px;padding:1px 4px;font-size:10px;" /></label>
+              <label class="flex-row" style="gap:3px;">Boost (B): <input type="number" id="surg-boost" class="form-input" min="0" max="6" value="${surgeonMedBoost}" style="width:40px;padding:1px 4px;font-size:10px;" /></label>
+              <label class="flex-row" style="gap:3px;">Setback (K): <input type="number" id="surg-setback" class="form-input" min="0" max="6" value="${surgeonMedSetback}" style="width:40px;padding:1px 4px;font-size:10px;" /></label>
+              <label class="flex-row" style="gap:3px;">Diff (P): <input type="number" id="surg-diff" class="form-input" min="0" max="6" value="${surgeonMedDiff}" style="width:40px;padding:1px 4px;font-size:10px;" /></label>
+              <label class="flex-row" style="gap:3px;">Chal (R): <input type="number" id="surg-chal" class="form-input" min="0" max="6" value="${surgeonMedChal}" style="width:40px;padding:1px 4px;font-size:10px;" /></label>
+              <button type="button" class="btn btn-xs ${surgWillRpgs ? 'btn-cyan' : ''}" id="loss-surgeon-roll">${surgWillRpgs ? 'Roll Medicine (RPGS)' : 'Roll Medicine'}</button>
+              ${surgeonRollText ? `<span class="mono" style="font-size:9.8px;">${esc(surgeonRollText)}</span>` : ''}
             </div>
-          </div>` : ''}
+          </div>`;
+        })() : ''}
 
         ${(() => {
           const abilityCards = [];
@@ -8910,38 +9418,97 @@
 
       bindSpendChecklistEvents(body.querySelector('#loss-checklist-wrap'), spendChecklist);
 
-      // Bind Surgeon Commander inline roll & toggle (#3)
+      // Bind Surgeon Commander PC selector, inline roll (RPGS-aware) & toggle (#3)
+      const surgPcSel = body.querySelector('#surg-pc-sel');
+      if (surgPcSel) {
+        surgPcSel.addEventListener('change', () => {
+          loadSurgeonPool(surgPcSel.value);
+          renderLossBody(body);
+        });
+      }
+      const bindSurgNum = (sel, setter) => {
+        const inp = body.querySelector(sel);
+        if (inp) inp.addEventListener('input', () => setter(Math.max(0, Math.min(6, Math.round(Number(inp.value) || 0)))));
+      };
+      bindSurgNum('#surg-prof', v => { surgeonMedProf = v; });
+      bindSurgNum('#surg-abil', v => { surgeonMedAbil = v; });
+      bindSurgNum('#surg-boost', v => { surgeonMedBoost = v; });
+      bindSurgNum('#surg-setback', v => { surgeonMedSetback = v; });
+      bindSurgNum('#surg-diff', v => { surgeonMedDiff = v; });
+      bindSurgNum('#surg-chal', v => { surgeonMedChal = v; });
       const surgRollBtn = body.querySelector('#loss-surgeon-roll');
       if (surgRollBtn) {
-        surgRollBtn.addEventListener('click', () => {
+        surgRollBtn.addEventListener('click', async () => {
           surgeonMedProf = Math.max(0, Math.min(6, Math.round(Number(body.querySelector('#surg-prof')?.value) || 0)));
           surgeonMedAbil = Math.max(0, Math.min(6, Math.round(Number(body.querySelector('#surg-abil')?.value) || 0)));
-          const r = D.rollGenesysPool({ proficiency: surgeonMedProf, ability: surgeonMedAbil, difficulty: 3 });
-          const names = surgeonPcs.map(p => p.name).join(', ');
-          surgeonRollText = r.succeeded
-            ? `✓ Success (${r.netSuccess >= 0 ? `+${r.netSuccess}` : r.netSuccess}S, ${r.netAdvantage >= 0 ? `+${r.netAdvantage}` : r.netAdvantage}A)`
-            : `✕ Failure (${r.netSuccess}S, ${r.netAdvantage >= 0 ? `+${r.netAdvantage}` : r.netAdvantage}A)`;
+          surgeonMedBoost = Math.max(0, Math.min(6, Math.round(Number(body.querySelector('#surg-boost')?.value) || 0)));
+          surgeonMedSetback = Math.max(0, Math.min(6, Math.round(Number(body.querySelector('#surg-setback')?.value) || 0)));
+          surgeonMedDiff = Math.max(0, Math.min(6, Math.round(Number(body.querySelector('#surg-diff')?.value) || 0)));
+          surgeonMedChal = Math.max(0, Math.min(6, Math.round(Number(body.querySelector('#surg-chal')?.value) || 0)));
+          const medCounts = {
+            proficiency: surgeonMedProf,
+            ability: surgeonMedAbil,
+            boost: surgeonMedBoost,
+            setback: surgeonMedSetback,
+            difficulty: surgeonMedDiff,
+            challenge: surgeonMedChal
+          };
+          const chosenPc = surgeonPcs.find(p => p.id === surgeonPcId) || surgeonPcs[0];
+          const rollerName = chosenPc?.name || surgeonPcs.map(p => p.name).join(', ') || 'PC';
+          const willUseRpgs = Boolean(isRpgsReady() && window.BELLUM_RPGS.getConfig().rollInRpgs !== false);
+          let r = null;
+          if (willUseRpgs) {
+            const origText = surgRollBtn.textContent;
+            surgRollBtn.disabled = true;
+            surgRollBtn.textContent = 'Rolling in RPGS...';
+            const res = await window.BELLUM_RPGS.submitDiceRoll({
+              counts: medCounts,
+              description: `Surgeon Commander (Hard Medicine) — ${regLabel} (${rollerName})`,
+              genesysDiceDefs: D.GENESYS_DICE
+            });
+            surgRollBtn.disabled = false;
+            surgRollBtn.textContent = origText;
+            if (!res.ok) {
+              toast(res.error || 'RPG Sessions roll failed for Surgeon Commander.', 'warn');
+              return;
+            }
+            r = res.result;
+          } else {
+            r = D.rollGenesysPool(medCounts);
+          }
+          const extras = [];
+          if (r.triumph > 0) extras.push(`${r.triumph} Tr`);
+          if (r.despair > 0) extras.push(`${r.despair} De`);
+          const srcTag = r.source === 'rpgsessions' ? ' [RPGS]' : '';
+          surgeonRollText = `${r.succeeded ? '✓ Success' : '✕ Failure'} (${r.netSuccess >= 0 ? `+${r.netSuccess}` : r.netSuccess}S, ${r.netAdvantage >= 0 ? `+${r.netAdvantage}` : r.netAdvantage}A${extras.length ? `, ${extras.join(', ')}` : ''})${srcTag}`;
+          surgeonRollRecord = {
+            rollerName,
+            succeeded: Boolean(r.succeeded),
+            summary: surgeonRollText,
+            source: r.source || 'local'
+          };
           state.rollHistory.unshift({
             id: `roll-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
             day: state.meta.currentDay,
             session: Number(state.meta.session) || 39,
             phase: pNum,
-            label: `Surgeon Commander Medicine (${regionId})`,
-            pool: formatRollPoolSummary({ proficiency: surgeonMedProf, ability: surgeonMedAbil, difficulty: 3 }),
+            label: `Surgeon Commander Medicine — ${regLabel} (${rollerName})`,
+            pool: formatRollPoolSummary(medCounts),
             netSuccess: r.netSuccess,
             netAdvantage: r.netAdvantage,
             triumph: r.triumph,
             despair: r.despair,
-            succeeded: r.succeeded
+            succeeded: r.succeeded,
+            source: r.source || 'local'
           });
           if (state.rollHistory.length > 500) state.rollHistory.length = 500;
           if (r.succeeded && !surgeonApplied) {
             surgeonApplied = true;
             autoDistributeDeltas();
-            addLog(`SURGEON COMMANDER (${names}): Hard Medicine check succeeded in ${regionId} — Allied casualties reduced by 1.`);
+            addLog(`SURGEON COMMANDER (${rollerName}): Hard Medicine check succeeded in ${regLabel} — Allied casualties reduced by 1.`);
             toast('Surgeon Commander succeeded! -1 Allied casualty applied.', 'cyan');
           } else {
-            addLog(`SURGEON COMMANDER (${names}): Hard Medicine check ${r.succeeded ? 'succeeded' : 'failed'} in ${regionId}.`);
+            addLog(`SURGEON COMMANDER (${rollerName}): Hard Medicine check ${r.succeeded ? 'succeeded' : 'failed'} in ${regLabel}.`);
           }
           saveState();
           renderLossBody(body);
@@ -9005,15 +9572,15 @@
       const crisisConfirmBtn = body.querySelector('#loss-crisis-confirm');
       if (crisisConfirmBtn) {
         crisisConfirmBtn.addEventListener('click', () => {
-          if (!spendStoryPoint(pendingCrisisBy, `Crisis Point (${regionId})`)) return;
+          if (!spendStoryPoint(pendingCrisisBy, `Crisis Point (${regLabel})`)) return;
           crisisInitiated = true;
           crisisInitiatedBy = pendingCrisisBy;
           crisisCritType = pendingCrisisCritType;
           confirmCrisis = false;
           spentCapture = false;
           toggleChecklistItemsByType(spendChecklist, crisisCritType, 2, true);
-          addLog(`⚡ CRISIS POINT initiated in ${regionId} by ${D.FACTIONS[crisisInitiatedBy]?.name || crisisInitiatedBy} (spent 2 ${crisisCritType === 'de' ? 'Despairs' : 'Triumphs'} + 1 Story Point). Losses apply; territory frozen.`);
-          toast(`⚡ Crisis Point declared in ${regionId}!`, 'gold');
+          addLog(`⚡ CRISIS POINT initiated in ${regLabel} by ${D.FACTIONS[crisisInitiatedBy]?.name || crisisInitiatedBy} (spent 2 ${crisisCritType === 'de' ? 'Despairs' : 'Triumphs'} + 1 Story Point). Losses apply; territory frozen.`);
+          toast(`⚡ Crisis Point declared in ${regLabel}!`, 'gold');
           renderLossBody(body);
         });
       }
@@ -9044,7 +9611,8 @@
         if (!fl) return;
         const next = Math.min(5, fl.size + (deltas[fid] || 0) + amount);
         deltas[fid] = next - fl.size;
-        addLog(`${label}: ${fl.name} +${amount} size (pending SZ ${next}).`);
+        addLog(`${label} in ${regLabel}: ${fl.name} +${amount} size (pending SZ ${next}).`);
+        abilitySpends.push(`${label}: ${fl.name} +${amount} SZ`);
         toast(`${label}: ${fl.name} +${amount} SZ!`, 'gold');
         renderLossBody(body);
       };
@@ -9073,7 +9641,8 @@
           if (!tok) return;
           state.neuroglaiveTokens = state.neuroglaiveTokens.filter(t => t.id !== tid);
           toggleChecklistItemsByType(spendChecklist, 'de', 1, true);
-          addLog(`Spent Despair in ${regionId} to clear ${D.FACTIONS[tok.owner]?.short} Neuroglaive token on ${tok.sectorId}.`);
+          addLog(`Spent Despair in ${regLabel} to clear ${D.FACTIONS[tok.owner]?.short} Neuroglaive token on ${tok.sectorId}.`);
+          abilitySpends.push(`Spent 1 Despair: cleared ${D.FACTIONS[tok.owner]?.short} Neuroglaive on ${tok.sectorId}`);
           toast(`Cleared Neuroglaive token from ${tok.sectorId}!`, 'cyan');
           saveState();
           renderHexMap();
@@ -9092,7 +9661,7 @@
       }
       if (skipConfirm) {
         skipConfirm.addEventListener('click', () => {
-          if (typeof onDone === 'function') onDone(finalize());
+          if (typeof onDone === 'function') onDone(finalize(true));
           else closeModal();
         });
       }
@@ -9180,7 +9749,19 @@
       emitLossLive();
     }
 
-    const finalize = () => ({
+    const collectCurrentSpendsForSkip = () => {
+      const list = [...(Array.isArray(combatNotes) ? combatNotes : [])];
+      if (surgeonRollRecord) {
+        list.push(`Surgeon Commander (${surgeonRollRecord.rollerName}): ${surgeonRollRecord.summary}${surgeonApplied ? ' (-1 Allied casualty applied)' : ''}`);
+      } else if (surgeonApplied) {
+        const chosenPc = surgeonPcs.find(p => p.id === surgeonPcId) || surgeonPcs[0];
+        list.push(`Surgeon Commander (${chosenPc?.name || 'PC'}): -1 Allied casualty applied`);
+      }
+      list.push(...abilitySpends);
+      return list;
+    };
+
+    const finalize = (skipped = false) => ({
       ...battleResults,
       summaryLines,
       spendChecklist,
@@ -9189,7 +9770,9 @@
       captureTargets: spentCapture && captureSuggestion ? captureSuggestion.targetSectors : [],
       crisisInitiated,
       crisisInitiatedBy,
-      crisisCritType
+      crisisCritType,
+      fleetChanges: skipped ? [] : appliedFleetChanges,
+      spendLines: skipped ? collectCurrentSpendsForSkip() : appliedSpendLines
     });
 
     const requestSkipWarn = body => {
@@ -9200,12 +9783,12 @@
         if (warnEl) warnEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         return;
       }
-      if (typeof onDone === 'function') onDone(finalize());
+      if (typeof onDone === 'function') onDone(finalize(true));
       else closeModal();
     };
 
     openModal({
-      title: `Mass Combat Casualties — ${regionId}`,
+      title: `Mass Combat Casualties — ${regLabel}`,
       wide: true,
       onRequestClose: () => requestSkipWarn(el('modal-body')),
       bodyHtml: '',
@@ -9223,25 +9806,64 @@
             if (deltas[f.id] !== 0) {
               const old = f.size;
               f.size = Math.max(0, Math.min(5, f.size + deltas[f.id]));
-              changes.push(`${f.name} ${old}→${f.size}`);
-              if (old > 0 && f.size === 0) eliminatedFleets.push(f);
+              if (old > 0 && f.size === 0) {
+                changes.push(`${f.name} ${old}→0 (Eliminated)`);
+                eliminatedFleets.push(f);
+              } else if (f.size > old) {
+                changes.push(`${f.name} ${old}→${f.size} (+${f.size - old})`);
+              } else {
+                changes.push(`${f.name} ${old}→${f.size}`);
+              }
             }
           });
-          if (changes.length) {
-            addLog(`Mass Combat losses in ${regionId}: ${changes.join(', ')}.`);
-            toast(`Updated fleet sizes in ${regionId}.`, 'cyan');
-          }
+          const spendLines = [...(Array.isArray(combatNotes) ? combatNotes : [])];
+          suggestions.forEach(s => {
+            if (!activePrevention.has(s.id)) return;
+            const txt = s.logText || stripHtmlPlain(s.text);
+            spendLines.push(txt);
+            addLog(`Mass Combat spend in ${regLabel}: ${txt}.`);
+          });
           if (spentCapture && captureSuggestion) {
-            addLog(`Spent Triumph in ${regionId} to capture an extra sector and claim the region.`);
+            const capCritLbl = captureSuggestion.spendType === 'de' ? 'Despair' : 'Triumph';
+            const capMsg = captureSuggestion.capturesRegion
+              ? `Spent 1 ${capCritLbl} to capture an extra sector and claim all of ${regLabel}`
+              : `Spent 1 ${capCritLbl} to capture an extra sector in ${regLabel}`;
+            spendLines.push(capMsg);
+            addLog(`${capMsg}.`);
+          }
+          if (surgeonRollRecord) {
+            spendLines.push(`Surgeon Commander (${surgeonRollRecord.rollerName}): ${surgeonRollRecord.summary}${surgeonApplied ? ' (-1 Allied casualty applied)' : ''}`);
+          } else if (surgeonApplied) {
+            const chosenPc = surgeonPcs.find(p => p.id === surgeonPcId) || surgeonPcs[0];
+            const rollerName = chosenPc?.name || 'PC';
+            spendLines.push(`Surgeon Commander (${rollerName}): -1 Allied casualty applied`);
+            addLog(`SURGEON COMMANDER (${rollerName}): -1 Allied casualty applied in ${regLabel}.`);
+          }
+          abilitySpends.forEach(a => spendLines.push(a));
+          if (crisisInitiated) {
+            spendLines.push(`⚡ Crisis Point declared by ${D.FACTIONS[crisisInitiatedBy]?.short || crisisInitiatedBy} (2 ${crisisCritType === 'de' ? 'Despairs' : 'Triumphs'} + 1 SP)`);
+          }
+          if (changes.length) {
+            addLog(`Mass Combat fleet changes in ${regLabel}: ${changes.join(', ')}.`);
+            toast(`Updated fleet sizes in ${regLabel}.`, 'cyan');
           }
           if (activeCarryKeys.size > 0) {
             const labels = carryoverOptions.filter(o => activeCarryKeys.has(o.key)).map(o => o.label);
-            addLog(`Queued Phase ${pNum + 1} carryover effects in ${regionId}: ${labels.join(', ')}.`);
+            spendLines.push(`Queued for Phase ${pNum + 1}: ${labels.join(', ')}`);
+            addLog(`Queued Phase ${pNum + 1} carryover effects in ${regLabel}: ${labels.join(', ')}.`);
           }
+          appliedFleetChanges = changes;
+          appliedSpendLines = spendLines;
           saveState();
           renderAll();
+          if (changes.length > 0 || spendLines.length > 0) {
+            postToRpgsChat(
+              formatRegionCasualtiesMarkdown({ regionId, summaryLines, spendLines, fleetChanges: changes, pNum }),
+              { label: `${regionId} casualties & spends`, isAuto: true }
+            );
+          }
           promptAttachedNemesesOnFleetEliminated(eliminatedFleets, () => {
-            if (typeof onDone === 'function') onDone(finalize());
+            if (typeof onDone === 'function') onDone(finalize(false));
             else closeModal();
           });
         });
@@ -9266,6 +9888,7 @@
         spendType: 'tr',
         spendCount: 1,
         buttonLabel: 'Reduce Loss (-1)',
+        logText: `${attName} spent 1 Triumph: -1 ${attName} casualty`,
         text: `<strong>Triumph${idx} (${attName}):</strong> Spend <strong>1 Triumph</strong> to reduce <strong>${attName}</strong> fleet loss by 1.`
       });
       out.push({
@@ -9276,6 +9899,7 @@
         spendType: 'tr',
         spendCount: 1,
         buttonLabel: 'Inflict +1 Loss',
+        logText: `${attName} spent 1 Triumph: +1 ${defName} casualty`,
         text: `<strong>Triumph${idx} (${attName}):</strong> Spend <strong>1 Triumph</strong> to inflict <strong>+1</strong> additional casualty on <strong>${defName}</strong>.`
       });
     }
@@ -9290,6 +9914,7 @@
         spendType: 'de',
         spendCount: 1,
         buttonLabel: 'Reduce Enemy (-1)',
+        logText: `${defName} spent 1 Despair: -1 ${defName} casualty`,
         text: `<strong>Despair${idx} (${defName}):</strong> Enemy can spend <strong>1 Despair</strong> to reduce <strong>${defName}</strong> fleet loss by 1.`
       });
       out.push({
@@ -9300,6 +9925,7 @@
         spendType: 'de',
         spendCount: 1,
         buttonLabel: 'Inflict +1 Loss',
+        logText: `${defName} spent 1 Despair: +1 ${attName} casualty`,
         text: `<strong>Despair${idx} (${defName}):</strong> Enemy can spend <strong>1 Despair</strong> to inflict <strong>+1</strong> additional casualty on <strong>${attName}</strong>.`
       });
     }
@@ -9313,6 +9939,7 @@
         spendType: 'a',
         spendCount: 3,
         buttonLabel: 'Prevent 2nd Loss',
+        logText: `${attName} spent 3 Advantages: prevented 2nd ${attName} casualty`,
         text: `${attName} lost — spend <strong>3 Advantages</strong> to prevent the 2nd casualty (2 → 1).`
       });
     } else if (res.netSuccess > 0 && (res.netAdvantage || 0) <= -3) {
@@ -9324,6 +9951,7 @@
         spendType: 't',
         spendCount: 3,
         buttonLabel: 'Prevent 2nd Loss',
+        logText: `${defName} spent 3 Threats: prevented 2nd ${defName} casualty`,
         text: `${defName} lost — enemy can spend <strong>3 Threats</strong> to prevent their 2nd casualty (2 → 1).`
       });
     }
@@ -9368,6 +9996,8 @@
   function openRegionMassCombat(regionId, onDone = null, onCancel = null, liveHooks = null) {
     const reg = getRegion(regionId);
     if (!reg) return;
+    const regLabel = formatRegionLabel(reg.id);
+    const rollerNotes = Array.isArray(liveHooks?.initialCombatNotes) ? [...liveHooks.initialCombatNotes] : [];
     const c = getRegionCombatants(regionId);
     const custodian = getSector('C3')?.controller || 'independent';
     const r3 = getR3SpaceCannonModifiers(regionId);
@@ -9451,9 +10081,9 @@
       const negPool = buildSidePool([...c.mahactPoolInput, ...c.vuilPoolInputNg], false, true);
       const cb = sideModifiersFor(['allied'], ['mahact', 'vuilraith'], true);
       openGenesysDiceRollerModal({
-        title: `Mass Combat — ${reg.id}: ${reg.name}`,
-        contextLabel: `${reg.id} Mass Combat`,
-        noteHtml: `Fewer than 2 opposing factions currently have active forces in <strong>${reg.id}</strong>. Loaded available dice so you can adjust manually.${cb.note ? `<br/>${cb.note}` : ''}${mcRemAllHtml ? `<div style="margin-top:6px;">${mcRemAllHtml}</div>` : ''}`,
+        title: `Mass Combat — ${regLabel}`,
+        contextLabel: `${regLabel} — Mass Combat`,
+        noteHtml: `Fewer than 2 opposing factions currently have active forces in <strong>${esc(regLabel)}</strong>. Loaded available dice so you can adjust manually.${cb.note ? `<br/>${cb.note}` : ''}${mcRemAllHtml ? `<div style="margin-top:6px;">${mcRemAllHtml}</div>` : ''}`,
         initialDice: {
           proficiency: posPool.yellow,
           ability: posPool.green,
@@ -9466,6 +10096,7 @@
         oneLastPushPcs,
         isMassCombat: true,
         onLiveUpdate: liveHooks?.onRollerUpdate || null,
+        onCombatNote: note => rollerNotes.push(note),
         onCancel
       });
       return;
@@ -9478,8 +10109,8 @@
       const cb1 = sideModifiersFor(['mahact'], ['vuilraith'], false);
 
       openGenesysDiceRollerModal({
-        title: `Mass Combat (Step 1/2) — ${reg.id}: Mahact vs Vuil'raith`,
-        contextLabel: `${reg.id} Battle 1: Mahact vs Vuil'raith`,
+        title: `Mass Combat (Step 1/2) — ${regLabel}: Mahact vs Vuil'raith`,
+        contextLabel: `${regLabel} — Battle 1: Mahact vs Vuil'raith`,
         noteHtml: `<strong>3-Way Region:</strong> First resolve <strong>Mahact</strong> (Yellow/Green roller) vs <strong>Vuil'raith</strong> (Red/Purple). Next you'll roll Allied vs their combined force, then adjust casualties from <em>both</em> battles combined.${cb1.note ? `<br/>${cb1.note}` : ''}${mcRemEnemyHtml ? `<div style="margin-top:6px;">${mcRemEnemyHtml}</div>` : ''}`,
         initialDice: {
           proficiency: mPool.yellow,
@@ -9492,6 +10123,7 @@
         applyButtonLabel: 'Next: Allied vs Combined →',
         isMassCombat: true,
         onLiveUpdate: liveHooks?.onRollerUpdate || null,
+        onCombatNote: note => rollerNotes.push(note),
         onCancel,
         onApplyResult: res1 => {
           const loss1 = calcSideLosses(res1.netSuccess);
@@ -9500,8 +10132,8 @@
           const cb2 = sideModifiersFor(['allied'], ['mahact', 'vuilraith'], true);
 
           openGenesysDiceRollerModal({
-            title: `Mass Combat (Step 2/2) — ${reg.id}: Allied vs Combined Enemy`,
-            contextLabel: `${reg.id} Battle 2: Allied vs Mahact + Vuil'raith`,
+            title: `Mass Combat (Step 2/2) — ${regLabel}: Allied vs Combined Enemy`,
+            contextLabel: `${regLabel} — Battle 2: Allied vs Mahact + Vuil'raith`,
             noteHtml: `<strong>Mechanical Simplification:</strong> Mahact &amp; Vuil'raith are <em>not</em> allied, but their dice are combined here against Allied. After rolling, you'll be prompted to apply combined casualties from <strong>both</strong> battles.${cb2.note ? `<br/>${cb2.note}` : ''}${mcRemAllHtml ? `<div style="margin-top:6px;">${mcRemAllHtml}</div>` : ''}`,
             initialDice: {
               proficiency: aPool.yellow,
@@ -9516,6 +10148,7 @@
             applyButtonLabel: 'Review Combined Losses →',
             isMassCombat: true,
             onLiveUpdate: liveHooks?.onRollerUpdate || null,
+            onCombatNote: note => rollerNotes.push(note),
             onCancel,
             onApplyResult: res2 => {
               const loss2 = calcSideLosses(res2.netSuccess);
@@ -9546,6 +10179,7 @@
                 spendChecklist: checklist,
                 suggestions: preventSuggestions,
                 captureSuggestion: capSug,
+                combatNotes: rollerNotes,
                 onLiveUpdate: liveHooks?.onLossUpdate || null,
                 onDone,
                 onCancel
@@ -9567,8 +10201,8 @@
     const remHtml = useAlliedMods ? mcRemAllHtml : mcRemEnemyHtml;
 
     openGenesysDiceRollerModal({
-      title: `Mass Combat — ${reg.id}: ${D.FACTIONS[attackerKey].short} vs ${D.FACTIONS[defenderKey].short}`,
-      contextLabel: `${reg.id}: ${D.FACTIONS[attackerKey].short} vs ${D.FACTIONS[defenderKey].short}`,
+      title: `Mass Combat — ${regLabel}: ${D.FACTIONS[attackerKey].short} vs ${D.FACTIONS[defenderKey].short}`,
+      contextLabel: `${regLabel} — ${D.FACTIONS[attackerKey].short} vs ${D.FACTIONS[defenderKey].short}`,
       noteHtml: `${cb.note || ''}${remHtml ? `<div style="margin-top:6px;">${remHtml}</div>` : ''}`,
       initialDice: {
         proficiency: attPool.yellow,
@@ -9583,6 +10217,7 @@
       applyButtonLabel: 'Review Losses →',
       isMassCombat: true,
       onLiveUpdate: liveHooks?.onRollerUpdate || null,
+      onCombatNote: note => rollerNotes.push(note),
       onCancel,
       onApplyResult: res => {
         const losses = calcSideLosses(res.netSuccess);
@@ -9606,6 +10241,7 @@
           spendChecklist: checklist,
           suggestions: preventSuggestions,
           captureSuggestion: capSug,
+          combatNotes: rollerNotes,
           onLiveUpdate: liveHooks?.onLossUpdate || null,
           onDone,
           onCancel
@@ -9662,11 +10298,13 @@
     const tok = state.neuroglaiveTokens.find(t => t.id === tokenId);
     if (!tok) return;
     const ownerShort = D.FACTIONS[tok.owner]?.short || tok.owner;
+    const sec = getSector(tok.sectorId);
+    const regLbl = sec ? formatRegionLabel(sec.regionId) : '';
     const enemyFaction = tok.owner === 'allied' ? 'mahact' : 'allied';
     const enemyFleets = state.fleets.filter(f => f.faction === enemyFaction && f.sector === tok.sectorId && !getTransitForFleet(f.id));
     openGenesysDiceRollerModal({
-      title: `Neuroglaive Skullduggery Check — ${tok.sectorId}`,
-      contextLabel: `Clear ${ownerShort} Neuroglaive (${tok.sectorId})`,
+      title: `Neuroglaive Skullduggery Check — ${tok.sectorId}${regLbl ? ` · ${regLbl}` : ''}`,
+      contextLabel: `Clear ${ownerShort} Neuroglaive — ${tok.sectorId}${regLbl ? ` (${regLbl})` : ''}`,
       noteHtml: `<strong>4 Difficulty Skullduggery Check:</strong> Enemy spends 1 Story Point using a fleet in <strong>${esc(tok.sectorId)}</strong> to remove the Neuroglaive token. <em>Vuil'raith cannot attempt Skullduggery.</em>${enemyFleets.length ? `<br/>Eligible fleet(s) in sector: <strong>${enemyFleets.map(f => esc(f.name)).join(', ')}</strong>.` : `<br/><span style="color:#FCD34D;">Note: No non-Vuil'raith enemy fleet currently stationed in ${esc(tok.sectorId)} — GM may still adjust pool and roll.</span>`}<br/>Enter the enemy's dice pool above against the 4 Difficulty (Purple) dice, then click <strong>Roll Pool</strong>.`,
       initialDice: {
         proficiency: 0,
@@ -9678,13 +10316,16 @@
       },
       applyButtonLabel: 'Apply Check Result',
       onApplyResult: res => {
+        const where = `${tok.sectorId}${regLbl ? ` · ${regLbl}` : ''}`;
         if (res.succeeded) {
           state.neuroglaiveTokens = state.neuroglaiveTokens.filter(t => t.id !== tokenId);
-          addLog(`NEUROGLAIVE CLEARED: Successful 4-Difficulty Skullduggery check removed ${ownerShort} token from ${tok.sectorId}.`);
+          addLog(`NEUROGLAIVE CLEARED (${where}): Successful 4-Difficulty Skullduggery check removed ${ownerShort} token.`);
           toast(`Success! Neuroglaive token removed from ${tok.sectorId}.`, 'cyan');
+          postToRpgsChat(`🗡 **Neuroglaive Cleared (${where}):** Successful 4-Difficulty Skullduggery check removed the ${ownerShort} Neuroglaive token.`, { label: 'Neuroglaive Skullduggery', isAuto: true });
         } else {
-          addLog(`NEUROGLAIVE RESISTED: Failed 4-Difficulty Skullduggery check on ${tok.sectorId} (${ownerShort} token remains).`);
+          addLog(`NEUROGLAIVE RESISTED (${where}): Failed 4-Difficulty Skullduggery check (${ownerShort} token remains).`);
           toast(`Failed — Neuroglaive token remains on ${tok.sectorId}.`, 'warn');
+          postToRpgsChat(`🛡 **Neuroglaive Resisted (${where}):** Failed 4-Difficulty Skullduggery check — ${ownerShort} Neuroglaive token remains.`, { label: 'Neuroglaive Skullduggery', isAuto: true });
         }
         saveState();
         closeModal();
@@ -10017,6 +10658,17 @@
 
     function advanceFromStep(cur, winner) {
       let flippedIds = [];
+      let unlocked = [];
+      let devouredNow = false;
+      if (cur.spentTriumphForCapture && !cur.captureLoggedInLoss && cur.captureSuggestion) {
+        const capCritLbl = cur.captureSuggestion.spendType === 'de' ? 'Despair' : 'Triumph';
+        const capMsg = cur.captureSuggestion.capturesRegion
+          ? `Spent 1 ${capCritLbl} to capture an extra sector and claim all of ${formatRegionLabel(cur.regionId)}`
+          : `Spent 1 ${capCritLbl} to capture an extra sector in ${formatRegionLabel(cur.regionId)}`;
+        if (!Array.isArray(cur.spendLines)) cur.spendLines = [];
+        cur.spendLines.push(capMsg);
+        addLog(`${capMsg}.`);
+      }
       if (cur.crisisPoint) {
         const reg = getRegion(cur.regionId);
         const cpList = ensureCrisisPoints();
@@ -10044,7 +10696,7 @@
           postToRpgsChat(formatCrisisDeclaredMarkdown(targetCp), { label: `Crisis Point (${cur.regionId})`, isAuto: true });
         }
         const fbStr = pendingSecs.length ? ` (Fallback if failed: ${pendingSecs.join(', ')} → ${D.FACTIONS[winner]?.short || winner})` : '';
-        addLog(`Phase ${pNum} in ${cur.regionId} (${reg?.name || cur.regionId}): ⚡ CRISIS POINT declared by ${D.FACTIONS[cur.crisisInitiatedBy]?.short || cur.crisisInitiatedBy}. Territory control frozen until resolved.${fbStr}`);
+        addLog(`Phase ${pNum} in ${formatRegionLabel(cur.regionId)}: ⚡ CRISIS POINT declared by ${D.FACTIONS[cur.crisisInitiatedBy]?.short || cur.crisisInitiatedBy}. Territory control frozen until resolved.${fbStr}`);
       } else if (selectedSectors.size > 0) {
         flippedIds = [...selectedSectors];
         flippedIds.forEach(sid => {
@@ -10052,12 +10704,14 @@
           if (s) s.controller = winner;
         });
         if (winner === 'vuilraith') {
-          flippedIds.forEach(sid => checkAutoDevour(sid));
+          flippedIds.forEach(sid => {
+            if (checkAutoDevour(sid)) devouredNow = true;
+          });
         } else {
-          checkAutoFleetUnlock(flippedIds);
+          unlocked = checkAutoFleetUnlock(flippedIds) || [];
           if (winner === 'mahact') checkMahactNoFleetReminder(flippedIds);
         }
-        addLog(`Phase ${pNum} ${cur.type === 'contested' ? 'conquest' : 'Unopposed Conquest'} in ${cur.regionId}: ${flippedIds.join(', ')} → ${D.FACTIONS[winner].short}.`);
+        addLog(`Phase ${pNum} ${cur.type === 'contested' ? 'conquest' : 'Unopposed Conquest'} in ${formatRegionLabel(cur.regionId)}: ${flippedIds.join(', ')} → ${D.FACTIONS[winner].short}.`);
       }
       stepSummaries.push({
         regionId: cur.regionId,
@@ -10065,7 +10719,11 @@
         crisisPoint: Boolean(cur.crisisPoint),
         crisisInitiatedBy: cur.crisisInitiatedBy || null,
         winner,
-        flippedIds: flippedIds.slice()
+        flippedIds: flippedIds.slice(),
+        fleetChanges: Array.isArray(cur.fleetChanges) ? cur.fleetChanges.slice() : [],
+        spendLines: Array.isArray(cur.spendLines) ? cur.spendLines.slice() : [],
+        unlockedFleets: unlocked.map(u => `${u.fleet.name} (${D.FACTIONS[u.faction]?.short} @ ${u.fleet.sector})`),
+        devoured: devouredNow
       });
       if (cur.type === 'contested') {
         resetRegionPhaseTemp(cur.regionId);
@@ -10121,7 +10779,7 @@
         syncHighlights();
         emitWizardLive('wizard');
         openModal({
-          title: `Phase ${pNum} — ${reg.id}: Contested`,
+          title: `Phase ${pNum} — ${formatRegionLabel(reg.id)}: Contested`,
           dockedRight: true,
           onRequestClose: cancelEntirePhase,
           bodyHtml: `
@@ -10443,8 +11101,8 @@
                 cur.crisisInitiatedBy = 'allied';
                 cur.seizeMomentUsed = true;
                 confirmSeizeMoment = false;
-                addLog(`⚡ SEIZE THE MOMENT (${seizePcs.map(p => p.name).join(', ')}): Spent 2 Player Story Points to initiate a Crisis Point in ${reg.id}!`);
-                toast(`⚡ Seize the Moment: Crisis Point declared in ${reg.id}!`, 'gold');
+                addLog(`⚡ SEIZE THE MOMENT (${seizePcs.map(p => p.name).join(', ')}): Spent 2 Player Story Points to initiate a Crisis Point in ${formatRegionLabel(reg.id)}!`);
+                toast(`⚡ Seize the Moment: Crisis Point declared in ${formatRegionLabel(reg.id)}!`, 'gold');
                 saveState();
                 renderOverview();
                 renderStep();
@@ -10553,7 +11211,9 @@
               const pushRpgs = Boolean(body.querySelector('#pw-decap-push-rpgs')?.checked);
               nem.criticalInjuries = Math.max(0, (Number(nem.criticalInjuries) || 0) + 1);
               const byNames = decapPcs.map(p => p.name).join(', ');
-              addLog(`BATTLEFIELD DECAPITATION (${byNames}): Inflicted +1 Critical Injury on ${nem.name} in ${reg.id} (total ${nem.criticalInjuries}).`);
+              addLog(`BATTLEFIELD DECAPITATION (${byNames}): Inflicted +1 Critical Injury on ${nem.name} in ${formatRegionLabel(reg.id)} (total ${nem.criticalInjuries}).`);
+              if (!Array.isArray(cur.decapNotes)) cur.decapNotes = [];
+              cur.decapNotes.push(`Battlefield Decapitation (${byNames}): +1 Crit on ${nem.hiddenFromPlayers ? 'an enemy Nemesis' : nem.name}`);
               toast(`+1 Critical Injury on ${nem.name} (total ${nem.criticalInjuries})!`, 'warn');
               if (pushRpgs && nem.rpgsCharId && isRpgsReady()) {
                 window.BELLUM_RPGS.addCriticalInjuryToCharacter(nem.rpgsCharId, {
@@ -10621,8 +11281,8 @@
               cur.crisisCritType = pendingPwCrisisCritType;
               confirmPwCrisis = false;
               toggleChecklistItemsByType(cur.spendChecklist, cur.crisisCritType, 2, true);
-              addLog(`⚡ CRISIS POINT initiated in ${reg.id} by ${D.FACTIONS[cur.crisisInitiatedBy]?.name || cur.crisisInitiatedBy} (spent 2 ${cur.crisisCritType === 'de' ? 'Despairs' : 'Triumphs'} + 1 Story Point).`);
-              toast(`⚡ Crisis Point declared in ${reg.id}!`, 'gold');
+              addLog(`⚡ CRISIS POINT initiated in ${formatRegionLabel(reg.id)} by ${D.FACTIONS[cur.crisisInitiatedBy]?.name || cur.crisisInitiatedBy} (spent 2 ${cur.crisisCritType === 'de' ? 'Despairs' : 'Triumphs'} + 1 Story Point).`);
+              toast(`⚡ Crisis Point declared in ${formatRegionLabel(reg.id)}!`, 'gold');
               renderStep();
             });
             const pwCUndo = body.querySelector('#pw-crisis-undo');
@@ -10694,12 +11354,19 @@
               confirmSkipRoll = false;
               confirmPwCrisis = false;
               confirmSeizeMoment = false;
+              const initialCombatNotes = Array.isArray(cur.decapNotes) ? [...cur.decapNotes] : [];
+              if (Number(pTemp.enemyQualityPenalty) > 0) {
+                initialCombatNotes.push(`Battlefield Decapitation: -${pTemp.enemyQualityPenalty} Enemy Quality`);
+              }
               openRegionMassCombat(reg.id, result => {
                 cur.combatRolled = true;
                 cur.summaryLines = result?.summaryLines || [];
                 cur.spendChecklist = result?.spendChecklist || [];
                 cur.captureSuggestion = result?.captureSuggestion || null;
                 cur.spentTriumphForCapture = Boolean(result?.spentTriumphForCapture);
+                cur.captureLoggedInLoss = Boolean(result?.spentTriumphForCapture);
+                cur.fleetChanges = Array.isArray(result?.fleetChanges) ? result.fleetChanges.slice() : [];
+                cur.spendLines = Array.isArray(result?.spendLines) ? result.spendLines.slice() : [];
                 if (result?.crisisInitiated) {
                   cur.crisisPoint = true;
                   cur.crisisInitiatedBy = result.crisisInitiatedBy || null;
@@ -10719,6 +11386,7 @@
                 selectedSectors = new Set(recTargets);
                 renderStep();
               }, () => renderStep(), {
+                initialCombatNotes,
                 onRollerUpdate: r => emitWizardLive('roller', { roller: r }),
                 onLossUpdate: l => emitWizardLive('casualties', { casualties: l })
               });
@@ -10749,7 +11417,7 @@
         syncHighlights();
         emitWizardLive('wizard');
         openModal({
-          title: `Phase ${pNum} — ${reg.id}: Unopposed`,
+          title: `Phase ${pNum} — ${formatRegionLabel(reg.id)}: Unopposed`,
           dockedRight: true,
           onRequestClose: cancelEntirePhase,
           bodyHtml: `

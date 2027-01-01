@@ -4782,4 +4782,114 @@ body {
   white-space: nowrap;
 }
 
-
+/* Character Characteristics & All Skill Ranks submenu */
+.ch-stats-details {
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.45);
+  padding: 6px 9px;
+}
+.ch-stats-details > summary {
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ch-stats-details[open] > summary {
+  margin-bottom: 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+.ch-char-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+@media (max-width: 540px) {
+  .ch-char-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.ch-char-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 4px;
+  border-radius: 6px;
+  border: 1px solid rgba(232, 199, 123, 0.25);
+  background: rgba(9, 14, 26, 0.58);
+}
+.ch-char-box label {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--gold-1);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.ch-char-box input {
+  width: 44px;
+  text-align: center;
+  padding: 2px 3px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.ch-skill-cat-title {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #7DD3FC;
+  margin: 7px 0 4px;
+}
+.ch-skill-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 6px;
+}
+@media (max-width: 640px) {
+  .ch-skill-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.ch-skill-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(9, 14, 26, 0.38);
+  font-size: 10px;
+}
+.ch-skill-row.trained {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(14, 165, 233, 0.12);
+}
+.ch-skill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ch-skill-row input {
+  width: 38px;
+  text-align: center;
+  padding: 1px 3px;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+.ch-custom-skill-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}

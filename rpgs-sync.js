@@ -371,20 +371,81 @@
     return String(str || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
   }
 
+  function normalizeCharKey(raw) {
+    const k = normName(raw);
+    if (!k) return null;
+    if (k === 'brawn' || k === 'br') return 'brawn';
+    if (k === 'agility' || k === 'ag') return 'agility';
+    if (k === 'intellect' || k === 'int') return 'intellect';
+    if (k === 'cunning' || k === 'cun') return 'cunning';
+    if (k === 'willpower' || k === 'will' || k === 'wil') return 'willpower';
+    if (k === 'presence' || k === 'pr' || k === 'pre') return 'presence';
+    return null;
+  }
+
+  function parseRpgsSkillDicePool(dicePool) {
+    if (!Array.isArray(dicePool) || !dicePool.length) return null;
+    const out = { proficiency: 0, ability: 0, boost: 0, setback: 0, challenge: 0, difficulty: 0 };
+    const map = {
+      NDSProficiency: 'proficiency',
+      NDSAbility: 'ability',
+      NDSBoost: 'boost',
+      NDSSetback: 'setback',
+      NDSChallenge: 'challenge',
+      NDSDifficulty: 'difficulty'
+    };
+    let found = false;
+    for (const token of dicePool) {
+      const key = map[token];
+      if (key) {
+        out[key] += 1;
+        found = true;
+      }
+    }
+    return found ? out : null;
+  }
+
   function mapCharacterSheetToBellum(sheetData, massCombatTalentDefs = {}) {
     if (!sheetData || typeof sheetData !== 'object') return null;
     const detail = sheetData.detail && typeof sheetData.detail === 'object' ? sheetData.detail : {};
 
-    // Leadership ranks from standard skills or template skills
+    // Characteristics (check sheetData.characteristics first, fallback detail.characteristics)
+    const rawChars = (sheetData.characteristics && typeof sheetData.characteristics === 'object')
+      ? sheetData.characteristics
+      : ((detail.characteristics && typeof detail.characteristics === 'object') ? detail.characteristics : {});
+    const characteristics = {};
+    for (const ck of ['brawn', 'agility', 'intellect', 'cunning', 'willpower', 'presence']) {
+      const val = Number(rawChars[ck]);
+      if (rawChars[ck] !== undefined && rawChars[ck] !== null && Number.isFinite(val) && val >= 0) {
+        characteristics[ck] = Math.max(1, Math.min(6, Math.round(val)));
+      }
+    }
+
+    // All skills from standard skills and template skills (deduplicated by normalized name)
     let leadershipRanks = 0;
+    let medicineRanks = 0;
+    const skills = {};
+    const skillCharacteristics = {};
+    const skillDicePools = {};
+    const seenSkillKeys = {};
     const allSkills = [
       ...(Array.isArray(detail.skills) ? detail.skills : []),
       ...(Array.isArray(detail.templateSkills) ? detail.templateSkills : [])
     ];
     for (const sk of allSkills) {
-      if (normName(sk?.name) === 'leadership') {
-        leadershipRanks = Math.max(leadershipRanks, Math.min(5, Math.max(0, Math.round(Number(sk?.ranks) || 0))));
-      }
+      const rawName = String(sk?.name || '').trim();
+      const nk = normName(rawName);
+      if (!nk) continue;
+      const displayName = seenSkillKeys[nk] || (nk === 'leadership' ? 'Leadership' : (nk === 'medicine' ? 'Medicine' : rawName));
+      seenSkillKeys[nk] = displayName;
+      const ranks = Math.min(5, Math.max(0, Math.round(Number(sk?.ranks) || 0)));
+      skills[displayName] = Math.max(skills[displayName] || 0, ranks);
+      const ck = normalizeCharKey(sk?.characteristic);
+      if (ck && !skillCharacteristics[displayName]) skillCharacteristics[displayName] = ck;
+      const parsedPool = parseRpgsSkillDicePool(sk?.dicePool);
+      if (parsedPool && !skillDicePools[displayName]) skillDicePools[displayName] = parsedPool;
+      if (nk === 'leadership') leadershipRanks = Math.max(leadershipRanks, ranks);
+      if (nk === 'medicine') medicineRanks = Math.max(medicineRanks, ranks);
     }
 
     // Match Mass Combat talents by normalized name
@@ -422,7 +483,12 @@
         cur: sheetData.currentStrain ?? null,
         max: sheetData.strainThreshold ?? null
       },
+      characteristics,
+      skills,
+      skillCharacteristics,
+      skillDicePools,
       leadershipRanks,
+      medicineRanks,
       talents,
       criticalInjuries: activeCrits.length,
       critNames: activeCrits.map(c => c?.name).filter(Boolean)
