@@ -407,6 +407,45 @@ window.BELLUM_DATA = (() => {
     { name: 'Knowledge (Warfare)', characteristic: 'intellect', category: 'Knowledge' }
   ];
 
+  // Genesys Core Rulebook Critical Injury Table (pp. 115–116)
+  const GENESYS_CRITICAL_INJURIES = [
+    { min: 1, max: 5, name: 'Minor Nick', severity: 1, effect: 'The target suffers 1 strain.' },
+    { min: 6, max: 10, name: 'Slowed Down', severity: 1, effect: 'The target can only act during the last allied initiative slot on their next turn.' },
+    { min: 11, max: 15, name: 'Sudden Jolt', severity: 1, effect: 'The target drops whatever they are holding.' },
+    { min: 16, max: 20, name: 'Distracted', severity: 1, effect: 'The target cannot perform a free maneuver during their next turn.' },
+    { min: 21, max: 25, name: 'Off-Balance', severity: 1, effect: 'Add 1 Setback die to the target\'s next skill check.' },
+    { min: 26, max: 30, name: 'Discouraging Wound', severity: 1, effect: 'Flip one player Story Point to the GM Story Point pool (reverse if NPC).' },
+    { min: 31, max: 35, name: 'Stunned', severity: 1, effect: 'The target is staggered until the end of their next turn.' },
+    { min: 36, max: 40, name: 'Stinger', severity: 1, effect: 'Increase the difficulty of the target\'s next check by one.' },
+    { min: 41, max: 45, name: 'Bowled Over', severity: 2, effect: 'The target is knocked prone and suffers 1 strain.' },
+    { min: 46, max: 50, name: 'Head Ringer', severity: 2, effect: 'Increase the difficulty of all Intellect and Cunning checks by one until end of encounter.' },
+    { min: 51, max: 55, name: 'Fearsome Wound', severity: 2, effect: 'Increase the difficulty of all Presence and Willpower checks by one until end of encounter.' },
+    { min: 56, max: 60, name: 'Agonizing Wound', severity: 2, effect: 'Increase the difficulty of all Brawn and Agility checks by one until end of encounter.' },
+    { min: 61, max: 65, name: 'Slightly Dazed', severity: 2, effect: 'The target is disoriented until the end of the encounter.' },
+    { min: 66, max: 70, name: 'Scattered Senses', severity: 2, effect: 'The target removes all Boost dice from skill checks until the end of the encounter.' },
+    { min: 71, max: 75, name: 'Hamstrung', severity: 2, effect: 'The target loses their free maneuver until the end of the encounter.' },
+    { min: 76, max: 80, name: 'Overpowered', severity: 2, effect: 'The target leaves themself open; the attacker may immediately attempt another free attack using the same pool.' },
+    { min: 81, max: 85, name: 'Winded', severity: 2, effect: 'The target cannot voluntarily suffer strain to activate abilities or gain extra maneuvers until end of encounter.' },
+    { min: 86, max: 90, name: 'Compromised', severity: 2, effect: 'Increase the difficulty of all skill checks by one until the end of the encounter.' },
+    { min: 91, max: 95, name: 'At the Brink', severity: 3, effect: 'The target suffers 2 strain each time they perform an action.' },
+    { min: 96, max: 100, name: 'Crippled', severity: 3, effect: 'One of the target\'s limbs is crippled until healed or replaced. Increase difficulty of all checks requiring that limb by one.' },
+    { min: 101, max: 105, name: 'Maimed', severity: 3, effect: 'One of the target\'s limbs is permanently lost. All actions suffer 1 Setback die until target adapts.' },
+    { min: 106, max: 110, name: 'Horrific Injury', severity: 3, effect: 'Roll 1d10 to permanently reduce one characteristic by 1 (1-3 Br, 4-6 Ag, 7 Int, 8 Cun, 9 Pr, 10 Will) until healed.' },
+    { min: 111, max: 115, name: 'Temporarily Lame', severity: 3, effect: 'The target cannot perform more than one maneuver during their turn until healed.' },
+    { min: 116, max: 120, name: 'Blinded', severity: 3, effect: 'Upgrade the difficulty of all checks twice; upgrade Perception and Vigilance checks three times.' },
+    { min: 121, max: 125, name: 'Knocked Senseless', severity: 3, effect: 'The target is staggered for the remainder of the encounter.' },
+    { min: 126, max: 130, name: 'Gruesome Injury', severity: 4, effect: 'Roll 1d10 to permanently reduce one characteristic by 1 (1-3 Br, 4-6 Ag, 7 Int, 8 Cun, 9 Pr, 10 Will).' },
+    { min: 131, max: 140, name: 'Bleeding Out', severity: 4, effect: 'Every round, target suffers 1 wound and 1 strain at the start of their turn. For every 5 wounds beyond threshold, suffer 1 additional Critical Injury.' },
+    { min: 141, max: 150, name: 'The End is Nigh', severity: 4, effect: 'The target dies after the last initiative slot during the next round unless healed.' },
+    { min: 151, max: 999, name: 'Dead', severity: 4, effect: 'Complete, obliterated death.' }
+  ];
+
+  function lookupCriticalInjury(d100Total) {
+    const n = Math.max(1, Math.round(Number(d100Total) || 1));
+    const found = GENESYS_CRITICAL_INJURIES.find(e => n >= e.min && n <= e.max);
+    return found || GENESYS_CRITICAL_INJURIES[GENESYS_CRITICAL_INJURIES.length - 1];
+  }
+
   // Dynamic Character & Nemesis Ability Registry Constants
   const ABILITY_TRIGGER_LABELS = {
     travel: 'Travel',
@@ -1025,6 +1064,8 @@ window.BELLUM_DATA = (() => {
     GENESYS_DICE,
     GENESYS_CHARACTERISTICS,
     DEFAULT_GENESYS_SKILLS,
+    GENESYS_CRITICAL_INJURIES,
+    lookupCriticalInjury,
     MASS_COMBAT_TALENTS,
     ABILITY_TRIGGER_LABELS,
     ABILITY_EFFECT_OPTIONS,

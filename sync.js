@@ -22,7 +22,8 @@
     applyRemoteSlices: null,
     applyRemoteLiveResolution: null,
     onStatusChange: null,
-    onPresenceChange: null
+    onPresenceChange: null,
+    onRpgsRelayRequest: null
   };
 
   function safeKey(raw) {
@@ -100,6 +101,9 @@
   let bcHeartbeatTimer = null;
   let bcPruneTimer = null;
   let bcUnloadHandler = null;
+  let rpgsRelayAvailable = false;
+  const processedRelayIds = new Set();
+  const pendingRelayResolvers = new Map();
 
   function nextSeq() {
     seq += 1;
@@ -190,9 +194,36 @@
       clientId: id,
       role: info?.role || 'player',
       label: info?.label || (info?.role === 'gm' ? 'GM' : 'Player'),
+      rpgsRelay: Boolean(info?.rpgsRelay),
       onlineAt: Number(info?.onlineAt) || 0,
       isMe: id === clientId
     })).sort((a, b) => (a.role === b.role ? a.label.localeCompare(b.label) : (a.role === 'gm' ? -1 : 1)));
+  }
+
+  function isGmRpgsRelayOnline() {
+    return Object.values(presenceMap).some(p => p && p.role === 'gm' && p.rpgsRelay === true);
+  }
+
+  function buildMyPresenceInfo() {
+    return {
+      role: sessionRole,
+      label: displayLabel,
+      rpgsRelay: Boolean(sessionRole === 'gm' && rpgsRelayAvailable),
+      onlineAt: Date.now()
+    };
+  }
+
+  function setRpgsRelayAvailable(flag) {
+    rpgsRelayAvailable = Boolean(flag);
+    if (presenceMap[clientId]) {
+      presenceMap[clientId] = buildMyPresenceInfo();
+    }
+    if (transport === 'firebase' && fbPresenceRef && connected) {
+      fbPresenceRef.update({ rpgsRelay: Boolean(sessionRole === 'gm' && rpgsRelayAvailable), onlineAt: Date.now() }).catch(() => {});
+    } else if (transport === 'localtest' && bc) {
+      bc.postMessage({ type: 'presence_pong', clientId, info: { role: sessionRole, label: displayLabel, rpgsRelay: Boolean(sessionRole === 'gm' && rpgsRelayAvailable) } });
+    }
+    emitPresence();
   }
 
   function getStatus() {
@@ -446,7 +477,23 @@
           emitPresence();
         }
         if (msg.type === 'presence_ping' && bc) {
-          bc.postMessage({ type: 'presence_pong', clientId, info: { role: sessionRole, label: displayLabel } });
+          bc.postMessage({ type: 'presence_pong', clientId, info: { role: sessionRole, label: displayLabel, rpgsRelay: Boolean(sessionRole === 'gm' && rpgsRelayAvailable) } });
+        }
+        return;
+      }
+      if (msg.type === 'rpgs_relay_req') {
+        if (sessionRole === 'gm' && msg.clientId !== clientId && msg.id && !processedRelayIds.has(msg.id) && typeof callbacks.onRpgsRelayRequest === 'function') {
+          processedRelayIds.add(msg.id);
+          if (processedRelayIds.size > 200) processedRelayIds.delete(processedRelayIds.values().next().value);
+          callbacks.onRpgsRelayRequest({ id: msg.id, action: msg.action, payload: msg.payload, fromClientId: msg.clientId });
+        }
+        return;
+      }
+      if (msg.type === 'rpgs_relay_res') {
+        const resolver = msg.id ? pendingRelayResolvers.get(msg.id) : null;
+        if (resolver) {
+          pendingRelayResolvers.delete(msg.id);
+          resolver(msg.response || { ok: false, error: 'Relay failed.' });
         }
         return;
       }
@@ -464,11 +511,11 @@
       }
     };
 
-    bc.postMessage({ type: 'presence_ping', clientId, info: { role: sessionRole, label: displayLabel } });
+    bc.postMessage({ type: 'presence_ping', clientId, info: { role: sessionRole, label: displayLabel, rpgsRelay: Boolean(sessionRole === 'gm' && rpgsRelayAvailable) } });
     bcHeartbeatTimer = setInterval(() => {
       if (bc) {
-        presenceMap[clientId] = { role: sessionRole, label: displayLabel, onlineAt: Date.now() };
-        bc.postMessage({ type: 'presence_pong', clientId, info: { role: sessionRole, label: displayLabel } });
+        presenceMap[clientId] = buildMyPresenceInfo();
+        bc.postMessage({ type: 'presence_pong', clientId, info: { role: sessionRole, label: displayLabel, rpgsRelay: Boolean(sessionRole === 'gm' && rpgsRelayAvailable) } });
       }
     }, 8000);
     bcPruneTimer = setInterval(() => {
@@ -641,11 +688,7 @@
         connected = Boolean(snap.val());
         if (connected && fbPresenceRef) {
           fbPresenceRef.onDisconnect().remove().catch(() => {});
-          fbPresenceRef.set({
-            role: sessionRole,
-            label: displayLabel,
-            onlineAt: Date.now()
-          }).catch(() => {});
+          fbPresenceRef.set(buildMyPresenceInfo()).catch(() => {});
         }
         emitStatus();
       });
@@ -654,6 +697,22 @@
         presenceMap = snap.val() || {};
         emitPresence();
       });
+
+      // GM relay listener for Player RPG Sessions actions (rolls, vitals, crits)
+      if (sessionRole === 'gm') {
+        attachFbListener(fbDb.ref(`${roomBase}/rpgsRelay`), 'child_added', snap => {
+          const val = snap.val();
+          const reqId = snap.key || val?.id;
+          if (!val || !reqId || val.status !== 'pending' || val.clientId === clientId) return;
+          if (processedRelayIds.has(reqId)) return;
+          if (val.createdAt && Date.now() - Number(val.createdAt) > 30000) return;
+          processedRelayIds.add(reqId);
+          if (processedRelayIds.size > 200) processedRelayIds.delete(processedRelayIds.values().next().value);
+          if (typeof callbacks.onRpgsRelayRequest === 'function') {
+            callbacks.onRpgsRelayRequest({ id: reqId, action: val.action, payload: val.payload, fromClientId: val.clientId });
+          }
+        });
+      }
 
       // Slice listeners
       ['core', 'storyPoints', 'pcsOrder', 'fleets', 'logs'].forEach(key => {
@@ -898,6 +957,80 @@
     return connectFirebase(opts);
   }
 
+  function sendRpgsRelayRequest(action, payload = {}, timeoutMs = 15000) {
+    if (transport === 'none' || !connected) {
+      return Promise.resolve({ ok: false, unavailable: true, error: 'Not connected to multiplayer room.' });
+    }
+    const reqId = `rr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    if (transport === 'localtest' && bc) {
+      return new Promise(resolve => {
+        const timer = setTimeout(() => {
+          pendingRelayResolvers.delete(reqId);
+          resolve({ ok: false, timeout: true, error: 'GM did not respond to RPG Sessions request in time.' });
+        }, timeoutMs);
+        pendingRelayResolvers.set(reqId, res => {
+          clearTimeout(timer);
+          resolve(res);
+        });
+        bc.postMessage({ type: 'rpgs_relay_req', id: reqId, clientId, action, payload, createdAt: Date.now() });
+      });
+    }
+    if (transport === 'firebase' && fbDb) {
+      return new Promise(resolve => {
+        const ref = fbDb.ref(`rooms/${roomId}/rpgsRelay/${reqId}`);
+        let settled = false;
+        const cleanup = () => {
+          try { ref.off('value', onVal); } catch { /* ignore */ }
+        };
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          ref.remove().catch(() => {});
+          resolve({ ok: false, timeout: true, error: 'GM did not respond to RPG Sessions request in time.' });
+        }, timeoutMs);
+        const onVal = snap => {
+          const val = snap.val();
+          if (!val || (val.status !== 'done' && val.status !== 'error')) return;
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          cleanup();
+          ref.remove().catch(() => {});
+          resolve(val.response || { ok: false, error: 'Relay failed.' });
+        };
+        ref.set({ id: reqId, clientId, action, payload, status: 'pending', createdAt: Date.now() })
+          .then(() => { ref.on('value', onVal); })
+          .catch(err => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve({ ok: false, error: err?.message || 'Could not send request to GM.' });
+          });
+      });
+    }
+    return Promise.resolve({ ok: false, unavailable: true, error: 'Relay unavailable.' });
+  }
+
+  function respondRpgsRelayRequest(reqId, response) {
+    if (!reqId) return;
+    if (transport === 'localtest' && bc) {
+      try { bc.postMessage({ type: 'rpgs_relay_res', id: reqId, response }); } catch { /* ignore */ }
+      return;
+    }
+    if (transport === 'firebase' && fbDb) {
+      const ref = fbDb.ref(`rooms/${roomId}/rpgsRelay/${reqId}`);
+      ref.update({
+        status: response?.ok ? 'done' : 'error',
+        response: response || { ok: false, error: 'Unknown error.' },
+        respondedAt: Date.now()
+      }).catch(() => {});
+      setTimeout(() => {
+        ref.remove().catch(() => {});
+      }, 20000);
+    }
+  }
+
   window.BELLUM_SYNC = {
     init,
     connect,
@@ -906,10 +1039,18 @@
     syncDirtySlices,
     publishLiveResolution,
     setDisplayLabel,
+    setRpgsRelayAvailable,
+    isGmRpgsRelayOnline,
+    sendRpgsRelayRequest,
+    respondRpgsRelayRequest,
     getStatus,
     buildShareLinks,
     // Exposed for deterministic testing
     _buildSlices: buildSlices,
-    _setSessionForTest: (t, role) => { transport = t; sessionRole = role; }
+    _setSessionForTest: (t, role, presence = null) => {
+      transport = t;
+      sessionRole = role;
+      if (presence) presenceMap = presence;
+    }
   };
 })();

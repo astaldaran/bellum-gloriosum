@@ -17,11 +17,17 @@
   let sidebarCollapsed = true;
   let autoCollapse = true;
   let rightPanelCollapsed = {
+    charHud: true,
     initiative: true,
     activeFleets: false,
     inactiveFleets: true,
     abilities: true
   };
+  const SELECTED_CHAR_STORAGE_KEY = 'bellum_v2_selected_char';
+  let charHudTab = 'skills'; // 'skills' | 'gear' | 'talents'
+  let charHudSkillFilter = 'trained'; // 'all' | 'trained'
+  let charHudSkillQuery = '';
+  const vitalPushTimers = new Map();
   let activeFleetsFilter = 'contested';
   let syncRightPanelsRef = null;
   let abilityFactionFilter = 'allied';
@@ -278,17 +284,44 @@
       ? leadershipFromSkills
       : Math.max(0, Math.min(5, Math.round(Number(ch.leadershipRanks) || 0)));
     if (leadershipRanks > 0) skills.Leadership = leadershipRanks;
+    const rawVitals = ch.rpgsVitals && typeof ch.rpgsVitals === 'object' ? ch.rpgsVitals : {};
+    const normVitalPair = (pair, defMax = 12) => {
+      const curRaw = Number(pair?.cur);
+      const maxRaw = Number(pair?.max);
+      const cur = Number.isFinite(curRaw) && pair?.cur !== null && pair?.cur !== undefined ? Math.max(0, Math.round(curRaw)) : 0;
+      const max = Number.isFinite(maxRaw) && pair?.max !== null && pair?.max !== undefined && maxRaw > 0 ? Math.round(maxRaw) : defMax;
+      return { cur, max };
+    };
+    const rpgsVitals = {
+      wounds: normVitalPair(rawVitals.wounds, 12),
+      strain: normVitalPair(rawVitals.strain, 12)
+    };
+    const crits = Array.isArray(ch.crits) ? clone(ch.crits) : [];
+    const activeCritCount = crits.filter(cr => cr && !cr.healed).length;
+    const baseCritCount = Math.max(0, Math.round(Number(ch.criticalInjuries) || 0));
     const base = {
       ...ch,
       faction: ch.faction || fallbackFaction,
+      species: String(ch.species || '').trim(),
+      career: String(ch.career || '').trim(),
+      specialization: String(ch.specialization || '').trim(),
+      soak: Math.max(0, Math.round(Number(ch.soak) || 0)),
+      meleeDefense: Math.max(0, Math.round(Number(ch.meleeDefense) || 0)),
+      rangedDefense: Math.max(0, Math.round(Number(ch.rangedDefense) || 0)),
+      rpgsVitals,
       characteristics,
       skills,
       skillCharacteristics: ch.skillCharacteristics && typeof ch.skillCharacteristics === 'object' ? { ...ch.skillCharacteristics } : {},
       rpgsSkillPools: ch.rpgsSkillPools && typeof ch.rpgsSkillPools === 'object' ? clone(ch.rpgsSkillPools) : {},
+      weapons: Array.isArray(ch.weapons) ? clone(ch.weapons) : [],
+      armor: Array.isArray(ch.armor) ? clone(ch.armor) : [],
+      equipment: Array.isArray(ch.equipment) ? clone(ch.equipment) : [],
+      allTalents: Array.isArray(ch.allTalents) ? clone(ch.allTalents) : [],
+      crits,
       leadershipRanks,
       talents: ch.talents && typeof ch.talents === 'object' ? { ...ch.talents } : {},
       abilities: Array.isArray(ch.abilities) ? [...ch.abilities] : defaultAbilities,
-      criticalInjuries: Math.max(0, Math.round(Number(ch.criticalInjuries) || 0)),
+      criticalInjuries: crits.length ? Math.max(activeCritCount, baseCritCount) : baseCritCount,
       status: ch.status || 'active'
     };
     if (isNemesis) {
@@ -381,8 +414,8 @@
     }
     if (!state.talentUses || typeof state.talentUses !== 'object') state.talentUses = {};
     if (!state.regionCombatMods || typeof state.regionCombatMods !== 'object') state.regionCombatMods = {};
-    state.pcs = state.pcs.map(p => (Array.isArray(p.abilities) && p.talents && p.characteristics && p.skills ? p : normalizeCharacterRecord(p, 'allied', false)));
-    state.nemeses = state.nemeses.map(n => (Array.isArray(n.abilities) && n.talents && n.characteristics && n.skills ? n : normalizeCharacterRecord(n, n.faction || 'mahact', true)));
+    state.pcs = state.pcs.map(p => (Array.isArray(p.abilities) && p.talents && p.characteristics && p.skills && p.rpgsVitals && p.soak !== undefined ? p : normalizeCharacterRecord(p, 'allied', false)));
+    state.nemeses = state.nemeses.map(n => (Array.isArray(n.abilities) && n.talents && n.characteristics && n.skills && n.rpgsVitals && n.soak !== undefined ? n : normalizeCharacterRecord(n, n.faction || 'mahact', true)));
   }
 
   function getActivePcs() {
@@ -1357,6 +1390,88 @@
     return Boolean(hasGmAuthority() && typeof window !== 'undefined' && window.BELLUM_RPGS && window.BELLUM_RPGS.isConnected());
   }
 
+  function isRpgsRelayOnlyMode() {
+    return Boolean(!isRpgsReady() && typeof window !== 'undefined' && window.BELLUM_SYNC && window.BELLUM_SYNC.isGmRpgsRelayOnline && window.BELLUM_SYNC.isGmRpgsRelayOnline());
+  }
+
+  function canUseRpgsAction() {
+    return isRpgsReady() || isRpgsRelayOnlyMode();
+  }
+
+  function getVitalBarZoneClass(cur, max) {
+    const c = Math.max(0, Number(cur) || 0);
+    const m = Math.max(0, Number(max) || 0);
+    const ratio = m > 0 ? c / m : (c > 0 ? 1 : 0);
+    if (ratio < 1 / 3) return 'zone-green';
+    if (ratio < 2 / 3) return 'zone-yellow';
+    return c > m ? 'zone-red exceeded' : 'zone-red';
+  }
+
+  async function executeRpgsAction(action, payload = {}) {
+    if (isRpgsReady()) {
+      const R = window.BELLUM_RPGS;
+      switch (action) {
+        case 'dice_roll':
+          return R.submitDiceRoll({ ...payload, genesysDiceDefs: D.GENESYS_DICE });
+        case 'reroll_die':
+          return R.rerollSingleDie({ ...payload, genesysDiceDefs: D.GENESYS_DICE });
+        case 'numbered_roll':
+          return R.submitNumberedRoll(payload);
+        case 'update_vitals':
+          return R.updateCharacterVitals(payload.characterId, payload.vitals || {});
+        case 'add_crit':
+          return R.addCriticalInjuryToCharacter(payload.characterId, payload.crit || {});
+        case 'heal_crit':
+          return R.updateCriticalInjuryOnCharacter(payload.characterId, payload.critItemId, { healed: payload.healed !== false });
+        case 'delete_crit':
+          return R.deleteCriticalInjuryOnCharacter(payload.characterId, payload.critItemId);
+        case 'post_chat':
+          return R.postChatMessage(payload);
+        default:
+          return { ok: false, error: `Unknown RPG Sessions action: ${action}` };
+      }
+    }
+    if (typeof window !== 'undefined' && window.BELLUM_SYNC && window.BELLUM_SYNC.isGmRpgsRelayOnline && window.BELLUM_SYNC.isGmRpgsRelayOnline()) {
+      return window.BELLUM_SYNC.sendRpgsRelayRequest(action, payload);
+    }
+    return { ok: false, unavailable: true, error: 'RPG Sessions is not connected.' };
+  }
+
+  async function handleIncomingRpgsRelayRequest(req) {
+    if (!req || !req.id || typeof window === 'undefined' || !window.BELLUM_SYNC) return;
+    if (!hasGmAuthority() || !isRpgsReady()) {
+      window.BELLUM_SYNC.respondRpgsRelayRequest(req.id, { ok: false, error: 'GM is not connected to RPG Sessions.' });
+      return;
+    }
+    try {
+      const res = await executeRpgsAction(req.action, req.payload || {});
+      window.BELLUM_SYNC.respondRpgsRelayRequest(req.id, res);
+    } catch (err) {
+      window.BELLUM_SYNC.respondRpgsRelayRequest(req.id, { ok: false, error: err?.message || 'GM relay error.' });
+    }
+  }
+
+  function schedulePushVitalsToRpgs(ch) {
+    if (!ch || !ch.id || !ch.rpgsCharId || !canUseRpgsAction()) return;
+    const prevTimer = vitalPushTimers.get(ch.id);
+    if (prevTimer) clearTimeout(prevTimer);
+    const charId = ch.id;
+    const rpgsCharId = ch.rpgsCharId;
+    const wCur = Math.max(0, Math.round(Number(ch.rpgsVitals?.wounds?.cur) || 0));
+    const sCur = Math.max(0, Math.round(Number(ch.rpgsVitals?.strain?.cur) || 0));
+    const t = setTimeout(async () => {
+      vitalPushTimers.delete(charId);
+      const res = await executeRpgsAction('update_vitals', {
+        characterId: rpgsCharId,
+        vitals: { currentWounds: wCur, currentStrain: sCur }
+      });
+      if (!res.ok && !res.unavailable) {
+        toast(`Saved locally, but RPG Sessions vitals sync failed: ${res.error || 'Error'}`, 'warn');
+      }
+    }, 500);
+    vitalPushTimers.set(charId, t);
+  }
+
   async function postToRpgsChat(markdown, { label = 'update', isAuto = false, multiChunk = false } = {}) {
     if (!isRpgsReady()) return { ok: false, skipped: true };
     if (isAuto && window.BELLUM_RPGS.getConfig().autoPostChat === false) {
@@ -1514,11 +1629,31 @@
     ch.skills = nextSkills;
     ch.skillCharacteristics = { ...(mapped.skillCharacteristics || {}) };
     ch.rpgsSkillPools = clone(mapped.skillDicePools || {});
+    if (mapped.species !== undefined) ch.species = mapped.species;
+    if (mapped.career !== undefined) ch.career = mapped.career;
+    if (mapped.specialization !== undefined) ch.specialization = mapped.specialization;
+    if (mapped.soak !== undefined) ch.soak = Math.max(0, Math.round(Number(mapped.soak) || 0));
+    if (mapped.meleeDefense !== undefined) ch.meleeDefense = Math.max(0, Math.round(Number(mapped.meleeDefense) || 0));
+    if (mapped.rangedDefense !== undefined) ch.rangedDefense = Math.max(0, Math.round(Number(mapped.rangedDefense) || 0));
+    ch.weapons = Array.isArray(mapped.weapons) ? clone(mapped.weapons) : (ch.weapons || []);
+    ch.armor = Array.isArray(mapped.armor) ? clone(mapped.armor) : (ch.armor || []);
+    ch.equipment = Array.isArray(mapped.equipment) ? clone(mapped.equipment) : (ch.equipment || []);
+    ch.allTalents = Array.isArray(mapped.allTalents) ? clone(mapped.allTalents) : (ch.allTalents || []);
+    ch.crits = Array.isArray(mapped.crits) ? clone(mapped.crits) : (ch.crits || []);
     ch.criticalInjuries = Math.max(0, Math.round(Number(mapped.criticalInjuries) || 0));
     ch.rpgsCritNames = Array.isArray(mapped.critNames) ? mapped.critNames : [];
+    const prevV = ch.rpgsVitals || {};
+    const mergeVital = (nextP, prevP) => ({
+      cur: nextP?.cur !== null && nextP?.cur !== undefined && Number.isFinite(Number(nextP.cur))
+        ? Math.max(0, Math.round(Number(nextP.cur)))
+        : Math.max(0, Math.round(Number(prevP?.cur) || 0)),
+      max: nextP?.max !== null && nextP?.max !== undefined && Number.isFinite(Number(nextP.max)) && Number(nextP.max) > 0
+        ? Math.round(Number(nextP.max))
+        : Math.max(1, Math.round(Number(prevP?.max) || 12))
+    });
     ch.rpgsVitals = {
-      wounds: mapped.wounds || null,
-      strain: mapped.strain || null
+      wounds: mergeVital(mapped.wounds, prevV.wounds),
+      strain: mergeVital(mapped.strain, prevV.strain)
     };
     ch.talents = { ...(mapped.talents || {}) };
     ch.rpgsLastSyncAt = new Date().toISOString();
@@ -4744,6 +4879,34 @@
             <input type="number" id="ch-crit" class="form-input" min="0" max="10" value="${draft.criticalInjuries || 0}" ${readOnly ? 'disabled' : ''} />
           </div>
           <div class="form-field">
+            <label class="form-label" for="ch-soak">Soak</label>
+            <input type="number" id="ch-soak" class="form-input" min="0" max="20" value="${draft.soak || 0}" ${readOnly ? 'disabled' : ''} />
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="ch-def-r">Defense (Ranged / Melee)</label>
+            <div class="flex-row" style="gap:4px;">
+              <input type="number" id="ch-def-r" class="form-input mono" min="0" max="10" value="${draft.rangedDefense || 0}" title="Ranged Defense" placeholder="R" ${readOnly ? 'disabled' : ''} />
+              <span class="muted">/</span>
+              <input type="number" id="ch-def-m" class="form-input mono" min="0" max="10" value="${draft.meleeDefense || 0}" title="Melee Defense" placeholder="M" ${readOnly ? 'disabled' : ''} />
+            </div>
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="ch-w-cur">Wounds (Current / Threshold)</label>
+            <div class="flex-row" style="gap:4px;">
+              <input type="number" id="ch-w-cur" class="form-input mono" min="0" max="99" value="${draft.rpgsVitals?.wounds?.cur ?? 0}" title="Current Wounds" ${readOnly ? 'disabled' : ''} />
+              <span class="muted">/</span>
+              <input type="number" id="ch-w-max" class="form-input mono" min="1" max="99" value="${draft.rpgsVitals?.wounds?.max ?? 12}" title="Wound Threshold" ${readOnly ? 'disabled' : ''} />
+            </div>
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="ch-s-cur">Strain (Current / Threshold)</label>
+            <div class="flex-row" style="gap:4px;">
+              <input type="number" id="ch-s-cur" class="form-input mono" min="0" max="99" value="${draft.rpgsVitals?.strain?.cur ?? 0}" title="Current Strain" ${readOnly ? 'disabled' : ''} />
+              <span class="muted">/</span>
+              <input type="number" id="ch-s-max" class="form-input mono" min="1" max="99" value="${draft.rpgsVitals?.strain?.max ?? 12}" title="Strain Threshold" ${readOnly ? 'disabled' : ''} />
+            </div>
+          </div>
+          <div class="form-field">
             <label class="form-label" for="ch-status">Status</label>
             <select id="ch-status" class="form-select" ${gmIdentity ? '' : 'disabled'}>
               <option value="active" ${draft.status === 'active' ? 'selected' : ''}>Active</option>
@@ -4782,6 +4945,30 @@
               </select>
               <input type="number" id="ch-custom-skill-rank" class="form-input mono" min="0" max="5" value="1" style="width:44px;padding:2px 4px;font-size:10.5px;" />
               <button type="button" class="btn btn-xs btn-cyan" id="ch-custom-skill-add">+ Add</button>
+            </div>` : ''}
+        </details>
+
+        <details class="ch-stats-details" id="ch-gear-details">
+          <summary>
+            <span class="form-label" style="margin:0;">Weapons, Armor, Equipment &amp; Synced Talents</span>
+            <span id="ch-gear-summary" class="muted mono" style="font-size:9.5px;"></span>
+          </summary>
+          <div id="ch-gear-wrap"></div>
+          ${!readOnly ? `
+            <div class="ch-custom-skill-bar">
+              <span class="muted" style="font-size:9.5px;font-weight:700;">+ Weapon:</span>
+              <input type="text" id="ch-add-w-name" class="form-input" placeholder="Name" style="flex:1;min-width:100px;padding:2px 6px;font-size:10px;" />
+              <input type="text" id="ch-add-w-skill" class="form-input" placeholder="Skill (e.g., Ranged (Light))" style="width:125px;padding:2px 6px;font-size:10px;" />
+              <input type="number" id="ch-add-w-dmg" class="form-input mono" placeholder="Dmg" style="width:48px;padding:2px 4px;font-size:10px;" />
+              <input type="number" id="ch-add-w-crit" class="form-input mono" placeholder="Crit" style="width:48px;padding:2px 4px;font-size:10px;" />
+              <input type="text" id="ch-add-w-range" class="form-input" placeholder="Range" style="width:70px;padding:2px 5px;font-size:10px;" />
+              <button type="button" class="btn btn-xs btn-cyan" id="ch-add-w-btn">Add</button>
+            </div>
+            <div class="ch-custom-skill-bar" style="border-top:none;padding-top:2px;margin-top:4px;">
+              <span class="muted" style="font-size:9.5px;font-weight:700;">+ Gear:</span>
+              <input type="text" id="ch-add-g-name" class="form-input" placeholder="Item name" style="flex:1;min-width:130px;padding:2px 6px;font-size:10px;" />
+              <input type="number" id="ch-add-g-qty" class="form-input mono" min="1" value="1" style="width:48px;padding:2px 4px;font-size:10px;" />
+              <button type="button" class="btn btn-xs btn-cyan" id="ch-add-g-btn">Add</button>
             </div>` : ''}
         </details>
 
@@ -5031,6 +5218,108 @@
 
         renderSkillsGrid();
 
+        const renderGearPreview = () => {
+          const sumEl = body.querySelector('#ch-gear-summary');
+          const wrap = body.querySelector('#ch-gear-wrap');
+          const wCount = (draft.weapons || []).length;
+          const aCount = (draft.armor || []).length;
+          const gCount = (draft.equipment || []).length;
+          const tCount = (draft.allTalents || []).length;
+          if (sumEl) sumEl.textContent = `${wCount} Wpn · ${aCount} Arm · ${gCount} Gear · ${tCount} Tal`;
+          if (!wrap) return;
+          const parts = [];
+          if (wCount) {
+            parts.push(`<div class="ch-skill-cat-title">Weapons (${wCount})</div>` + draft.weapons.map((w, idx) => `
+              <div class="char-hud-gear-row flex-between" style="gap:6px;margin-bottom:3px;">
+                <span><strong>${esc(w.name)}</strong> <span class="muted">${esc(w.skillName || '')}${w.damageTotal != null ? ` · Dmg ${w.damageTotal}` : ''}${w.critRating != null ? ` · Crit ${w.critRating}` : ''}${w.range ? ` · ${esc(w.range)}` : ''}</span></span>
+                ${!readOnly ? `<button type="button" class="btn btn-xs" data-ch-del-w="${idx}" title="Remove weapon">✕</button>` : ''}
+              </div>`).join(''));
+          }
+          if (aCount) {
+            parts.push(`<div class="ch-skill-cat-title">Armor (${aCount})</div>` + draft.armor.map((a, idx) => `
+              <div class="char-hud-gear-row flex-between" style="gap:6px;margin-bottom:3px;">
+                <span><strong>${esc(a.name)}</strong> <span class="muted">Soak ${a.soak || 0} · Def ${a.defense || 0}</span></span>
+                ${!readOnly ? `<button type="button" class="btn btn-xs" data-ch-del-a="${idx}" title="Remove armor">✕</button>` : ''}
+              </div>`).join(''));
+          }
+          if (gCount) {
+            parts.push(`<div class="ch-skill-cat-title">Equipment (${gCount})</div>` + draft.equipment.map((g, idx) => `
+              <div class="char-hud-gear-row flex-between" style="gap:6px;margin-bottom:3px;">
+                <span><strong>${esc(g.name)}</strong>${g.quantity > 1 ? ` ×${g.quantity}` : ''}</span>
+                ${!readOnly ? `<button type="button" class="btn btn-xs" data-ch-del-g="${idx}" title="Remove item">✕</button>` : ''}
+              </div>`).join(''));
+          }
+          if (tCount) {
+            parts.push(`<div class="ch-skill-cat-title">Synced Sheet Talents (${tCount})</div>` + draft.allTalents.map(t => `
+              <div class="char-hud-gear-row" style="margin-bottom:3px;">
+                <strong>${esc(t.name)}</strong>${t.ranked && t.ranks > 1 ? ` (Rank ${t.ranks})` : ''}${t.activationType ? ` <span class="muted">· ${esc(t.activationType)}</span>` : ''}
+                ${t.summary ? `<div class="muted" style="font-size:9px;">${esc(t.summary)}</div>` : ''}
+              </div>`).join(''));
+          }
+          wrap.innerHTML = parts.length ? parts.join('') : '<div class="muted" style="font-size:10px;">No weapons, gear, or synced talents yet — pull from RPG Sessions or add manually below.</div>';
+          wrap.querySelectorAll('[data-ch-del-w]').forEach(b => b.addEventListener('click', () => {
+            draft.weapons.splice(Number(b.dataset.chDelW), 1);
+            renderGearPreview();
+          }));
+          wrap.querySelectorAll('[data-ch-del-a]').forEach(b => b.addEventListener('click', () => {
+            draft.armor.splice(Number(b.dataset.chDelA), 1);
+            renderGearPreview();
+          }));
+          wrap.querySelectorAll('[data-ch-del-g]').forEach(b => b.addEventListener('click', () => {
+            draft.equipment.splice(Number(b.dataset.chDelG), 1);
+            renderGearPreview();
+          }));
+        };
+        const addWBtn = body.querySelector('#ch-add-w-btn');
+        if (addWBtn) {
+          addWBtn.addEventListener('click', () => {
+            const name = String(body.querySelector('#ch-add-w-name')?.value || '').trim();
+            if (!name) { toast('Enter a weapon name.', 'warn'); return; }
+            const skillName = String(body.querySelector('#ch-add-w-skill')?.value || 'Ranged (Light)').trim();
+            const dmgRaw = body.querySelector('#ch-add-w-dmg')?.value;
+            const critRaw = body.querySelector('#ch-add-w-crit')?.value;
+            const range = String(body.querySelector('#ch-add-w-range')?.value || '').trim();
+            draft.weapons = Array.isArray(draft.weapons) ? draft.weapons : [];
+            draft.weapons.push({
+              id: `w_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+              name,
+              skillName,
+              damage: dmgRaw !== '' ? Number(dmgRaw) : null,
+              damageTotal: dmgRaw !== '' ? Number(dmgRaw) : null,
+              critRating: critRaw !== '' ? Number(critRaw) : null,
+              range,
+              carryState: 'equipped',
+              dicePool: null,
+              qualities: []
+            });
+            ['#ch-add-w-name', '#ch-add-w-dmg', '#ch-add-w-crit', '#ch-add-w-range'].forEach(sel => {
+              const elx = body.querySelector(sel);
+              if (elx) elx.value = '';
+            });
+            renderGearPreview();
+          });
+        }
+        const addGBtn = body.querySelector('#ch-add-g-btn');
+        if (addGBtn) {
+          addGBtn.addEventListener('click', () => {
+            const name = String(body.querySelector('#ch-add-g-name')?.value || '').trim();
+            if (!name) { toast('Enter an item name.', 'warn'); return; }
+            const qty = Math.max(1, Math.round(Number(body.querySelector('#ch-add-g-qty')?.value) || 1));
+            draft.equipment = Array.isArray(draft.equipment) ? draft.equipment : [];
+            draft.equipment.push({
+              id: `g_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+              name,
+              quantity: qty,
+              encumbrance: 0,
+              carryState: 'carried'
+            });
+            const elN = body.querySelector('#ch-add-g-name');
+            if (elN) elN.value = '';
+            renderGearPreview();
+          });
+        }
+        renderGearPreview();
+
         // RPG Sessions Sheet Link handlers (GM only when connected)
         const rpgsSel = body.querySelector('#ch-rpgs-link');
         const rpgsLoadBtn = body.querySelector('#ch-rpgs-load-roster');
@@ -5070,8 +5359,28 @@
               if (mapped) {
                 draft.rpgsCharId = cid;
                 draft.portraitUrl = mapped.portraitUrl || draft.portraitUrl || '';
+                draft.species = mapped.species || '';
+                draft.career = mapped.career || '';
+                draft.specialization = mapped.specialization || '';
+                draft.soak = mapped.soak ?? draft.soak ?? 0;
+                draft.meleeDefense = mapped.meleeDefense ?? draft.meleeDefense ?? 0;
+                draft.rangedDefense = mapped.rangedDefense ?? draft.rangedDefense ?? 0;
+                draft.weapons = clone(mapped.weapons || []);
+                draft.armor = clone(mapped.armor || []);
+                draft.equipment = clone(mapped.equipment || []);
+                draft.allTalents = clone(mapped.allTalents || []);
+                draft.crits = clone(mapped.crits || []);
                 draft.rpgsCritNames = mapped.critNames || [];
-                draft.rpgsVitals = { wounds: mapped.wounds, strain: mapped.strain };
+                draft.rpgsVitals = {
+                  wounds: {
+                    cur: mapped.wounds?.cur ?? draft.rpgsVitals?.wounds?.cur ?? 0,
+                    max: mapped.wounds?.max ?? draft.rpgsVitals?.wounds?.max ?? 12
+                  },
+                  strain: {
+                    cur: mapped.strain?.cur ?? draft.rpgsVitals?.strain?.cur ?? 0,
+                    max: mapped.strain?.max ?? draft.rpgsVitals?.strain?.max ?? 12
+                  }
+                };
                 draft.rpgsLastSyncAt = new Date().toISOString();
                 if (mapped.characteristics && typeof mapped.characteristics === 'object') {
                   charDefs.forEach(c => {
@@ -5095,11 +5404,20 @@
                 const pulledMed = getCharacterSkillRank(draft, 'Medicine');
                 if (medTopEl) medTopEl.value = String(pulledMed);
                 body.querySelector('#ch-crit').value = String(mapped.criticalInjuries);
+                const setVal = (sel, v) => { const e = body.querySelector(sel); if (e) e.value = String(v); };
+                setVal('#ch-soak', draft.soak);
+                setVal('#ch-def-r', draft.rangedDefense);
+                setVal('#ch-def-m', draft.meleeDefense);
+                setVal('#ch-w-cur', draft.rpgsVitals.wounds.cur);
+                setVal('#ch-w-max', draft.rpgsVitals.wounds.max);
+                setVal('#ch-s-cur', draft.rpgsVitals.strain.cur);
+                setVal('#ch-s-max', draft.rpgsVitals.strain.max);
                 charDefs.forEach(c => {
                   const elC = body.querySelector(`[data-ch-char="${c.key}"]`);
                   if (elC) elC.value = String(draft.characteristics[c.key] || 2);
                 });
                 renderSkillsGrid();
+                renderGearPreview();
                 const nameEl = body.querySelector('#ch-name');
                 if (nameEl && !nameEl.value.trim() && mapped.rpgsName) nameEl.value = mapped.rpgsName;
                 body.querySelectorAll('[data-ch-tal]').forEach(cb => {
@@ -5110,8 +5428,8 @@
                   if (rInp) rInp.value = String(val);
                 });
                 const trainedN = Object.values(draft.skills).filter(v => Number(v) > 0).length;
-                if (rpgsNote) rpgsNote.textContent = `Pulled ${mapped.rpgsName} (${trainedN} skill(s), ${Object.keys(mapped.talents).length} MC talent(s)) — click Save`;
-                toast(`Pulled stats from ${mapped.rpgsName}! Click Save Changes to apply.`, 'cyan');
+                if (rpgsNote) rpgsNote.textContent = `Pulled ${mapped.rpgsName} (${trainedN} skill(s), ${draft.weapons.length} wpn, ${draft.allTalents.length} tal) — click Save`;
+                toast(`Pulled full sheet from ${mapped.rpgsName}! Click Save Changes to apply.`, 'cyan');
               }
             } else {
               toast(dRes.error || 'Could not pull character sheet.', 'warn');
@@ -5170,6 +5488,8 @@
         if (saveBtn) {
           saveBtn.addEventListener('click', () => {
             const target = isNew ? draft : existing;
+            const prevW = target.rpgsVitals?.wounds?.cur ?? 0;
+            const prevS = target.rpgsVitals?.strain?.cur ?? 0;
             if (gmIdentity) {
               const nameVal = body.querySelector('#ch-name').value.trim();
               if (!nameVal) { toast('Name is required.', 'warn'); return; }
@@ -5190,13 +5510,11 @@
                 if (target.rpgsCharId) {
                   if (draft.portraitUrl) target.portraitUrl = draft.portraitUrl;
                   if (Array.isArray(draft.rpgsCritNames)) target.rpgsCritNames = draft.rpgsCritNames;
-                  if (draft.rpgsVitals) target.rpgsVitals = draft.rpgsVitals;
                   if (draft.rpgsLastSyncAt) target.rpgsLastSyncAt = draft.rpgsLastSyncAt;
                   if (draft.rpgsSkillPools) target.rpgsSkillPools = clone(draft.rpgsSkillPools);
                 } else {
                   delete target.portraitUrl;
                   delete target.rpgsCritNames;
-                  delete target.rpgsVitals;
                   delete target.rpgsLastSyncAt;
                   delete target.rpgsSkillPools;
                 }
@@ -5230,6 +5548,25 @@
             target.skills = savedSkills;
             target.skillCharacteristics = { ...(draft.skillCharacteristics || {}) };
             target.leadershipRanks = leadVal;
+            target.species = draft.species || target.species || '';
+            target.career = draft.career || target.career || '';
+            target.specialization = draft.specialization || target.specialization || '';
+            target.soak = Math.max(0, Math.round(Number(body.querySelector('#ch-soak')?.value) || 0));
+            target.rangedDefense = Math.max(0, Math.round(Number(body.querySelector('#ch-def-r')?.value) || 0));
+            target.meleeDefense = Math.max(0, Math.round(Number(body.querySelector('#ch-def-m')?.value) || 0));
+            const nextWCur = Math.max(0, Math.round(Number(body.querySelector('#ch-w-cur')?.value) || 0));
+            const nextWMax = Math.max(1, Math.round(Number(body.querySelector('#ch-w-max')?.value) || 12));
+            const nextSCur = Math.max(0, Math.round(Number(body.querySelector('#ch-s-cur')?.value) || 0));
+            const nextSMax = Math.max(1, Math.round(Number(body.querySelector('#ch-s-max')?.value) || 12));
+            target.rpgsVitals = {
+              wounds: { cur: nextWCur, max: nextWMax },
+              strain: { cur: nextSCur, max: nextSMax }
+            };
+            target.weapons = clone(draft.weapons || []);
+            target.armor = clone(draft.armor || []);
+            target.equipment = clone(draft.equipment || []);
+            target.allTalents = clone(draft.allTalents || []);
+            target.crits = clone(draft.crits || []);
             target.criticalInjuries = Math.max(0, Math.round(Number(body.querySelector('#ch-crit').value) || 0));
             const newTalents = {};
             body.querySelectorAll('[data-ch-tal]').forEach(cb => {
@@ -5256,6 +5593,9 @@
                 isHiddenGmMove: Boolean(isNem && target.hiddenFromPlayers),
                 redactedText: 'GM took an action.'
               });
+              if (target.rpgsCharId && (prevW !== nextWCur || prevS !== nextSCur)) {
+                schedulePushVitalsToRpgs(target);
+              }
             }
             syncNemesisFogOfWar();
             ensureInitiativeState();
@@ -8385,6 +8725,7 @@
       onCancel = null,
       isMassCombat = false,
       oneLastPushPcs = [],
+      actorId = null,
       onLiveUpdate = null,
       onCombatNote = null
     } = opts;
@@ -8420,7 +8761,11 @@
     let rerollsUsed = 0;
     let rerolledIndices = new Set();
     let showingHistory = false;
-    let useRpgsRoll = Boolean(isRpgsReady() && window.BELLUM_RPGS.getConfig().rollInRpgs !== false);
+    let useRpgsRoll = Boolean(
+      isRpgsReady()
+        ? (window.BELLUM_RPGS.getConfig().rollInRpgs !== false)
+        : isRpgsRelayOnlyMode()
+    );
 
     const dieOrder = ['proficiency', 'ability', 'boost', 'challenge', 'difficulty', 'setback'];
     const dieIconMap = {
@@ -8517,10 +8862,10 @@
             <input type="text" id="dr-label" class="form-input" value="${esc(contextLabel)}" style="width:240px;padding:3px 7px;font-size:11px;" />
           </div>
           <div class="flex-row" style="gap:6px;flex-wrap:wrap;">
-            ${isRpgsReady() ? `
+            ${canUseRpgsAction() ? `
               <label class="rpgs-roll-toggle ${useRpgsRoll ? '' : 'off'}" title="When ON, rolls are sent to RPG Sessions (and relayed to Discord if configured)">
                 <input type="checkbox" id="dr-use-rpgs" ${useRpgsRoll ? 'checked' : ''} style="margin:0;" />
-                <span>Roll in RPGS</span>
+                <span>${isRpgsReady() ? 'Roll in RPGS' : 'Roll in RPGS (via GM)'}</span>
               </label>` : ''}
             ${isMassCombat && isRegionUnlockedBy('R1', 'allied') ? (() => {
               const used = Number(state.abilityUses['R1:allied'] || 0) > 0;
@@ -8610,14 +8955,13 @@
           const oldLabel = entry.face.label;
           let newLabel = '';
 
-          if (lastResult.source === 'rpgsessions' && lastResult.rpgsMessageId && Number.isInteger(entry.rpgsDieIndex) && isRpgsReady()) {
+          if (lastResult.source === 'rpgsessions' && lastResult.rpgsMessageId && Number.isInteger(entry.rpgsDieIndex) && canUseRpgsAction()) {
             btn.disabled = true;
-            const rRes = await window.BELLUM_RPGS.rerollSingleDie({
+            const rRes = await executeRpgsAction('reroll_die', {
               messageId: lastResult.rpgsMessageId,
               dieIndex: entry.rpgsDieIndex,
               counts,
-              manual: lastResult.manual || manual,
-              genesysDiceDefs: D.GENESYS_DICE
+              manual: lastResult.manual || manual
             });
             if (!rRes.ok) {
               btn.disabled = false;
@@ -8725,15 +9069,15 @@
           const labelVal = lblInp ? lblInp.value.trim() || contextLabel : contextLabel;
           rerollsUsed = 0;
           rerolledIndices = new Set();
-          if (useRpgsRoll && isRpgsReady()) {
+          if (useRpgsRoll && canUseRpgsAction()) {
             const origLabel = rollBtn.textContent;
             rollBtn.disabled = true;
-            rollBtn.textContent = 'Rolling in RPGS...';
-            const res = await window.BELLUM_RPGS.submitDiceRoll({
+            rollBtn.textContent = isRpgsReady() ? 'Rolling in RPGS...' : 'Rolling via GM...';
+            const res = await executeRpgsAction('dice_roll', {
               counts,
               manual,
               description: labelVal,
-              genesysDiceDefs: D.GENESYS_DICE
+              actorId
             });
             rollBtn.disabled = false;
             rollBtn.textContent = origLabel;
@@ -12038,6 +12382,679 @@
     });
   }
 
+  // ===== DYNAMIC CHARACTER SHEET HUD PANEL =====
+  function readSelectedHudCharPref() {
+    try {
+      const raw = localStorage.getItem(SELECTED_CHAR_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.id) return { role: parsed.role === 'nemesis' ? 'nemesis' : 'pc', id: String(parsed.id) };
+      }
+    } catch { /* ignore */ }
+    return null;
+  }
+
+  function saveSelectedHudCharPref(role, id) {
+    try {
+      localStorage.setItem(SELECTED_CHAR_STORAGE_KEY, JSON.stringify({ role: role === 'nemesis' ? 'nemesis' : 'pc', id: String(id || '') }));
+    } catch { /* ignore */ }
+  }
+
+  function getSelectedHudCharacter() {
+    ensureCharacterData();
+    const pref = readSelectedHudCharPref();
+    if (pref) {
+      if (pref.role === 'nemesis' && isGM()) {
+        const nem = state.nemeses.find(n => n.id === pref.id);
+        if (nem) return { char: nem, role: 'nemesis' };
+      } else {
+        const pc = state.pcs.find(p => p.id === pref.id);
+        if (pc) return { char: pc, role: 'pc' };
+      }
+    }
+    if (state.pcs.length > 0) return { char: state.pcs[0], role: 'pc' };
+    if (isGM() && state.nemeses.length > 0) return { char: state.nemeses[0], role: 'nemesis' };
+    return { char: null, role: 'pc' };
+  }
+
+  function buildMergedSkillsForChar(ch) {
+    const defaults = D.DEFAULT_GENESYS_SKILLS || [];
+    const seen = new Set();
+    const out = [];
+    const findCharKey = (skillName, fallback = 'intellect') => {
+      const nk = normSkillKey(skillName);
+      for (const [k, v] of Object.entries(ch?.skillCharacteristics || {})) {
+        if (normSkillKey(k) === nk && v) return String(v).toLowerCase();
+      }
+      return getDefaultSkillCharacteristic(skillName, fallback);
+    };
+    defaults.forEach(d => {
+      const nk = normSkillKey(d.name);
+      seen.add(nk);
+      const pool = computeCharacterSkillPool(ch, d.name, d.characteristic);
+      out.push({ name: d.name, category: d.category, characteristic: findCharKey(d.name, d.characteristic), ranks: pool.ranks, pool });
+    });
+    Object.keys(ch?.skills || {}).forEach(skName => {
+      const nk = normSkillKey(skName);
+      if (!nk || seen.has(nk)) return;
+      seen.add(nk);
+      const ck = findCharKey(skName, 'intellect');
+      const pool = computeCharacterSkillPool(ch, skName, ck);
+      out.push({ name: skName, category: 'Custom / Setting', characteristic: ck, ranks: pool.ranks, pool });
+    });
+    return out;
+  }
+
+  function renderMiniDiceIcons(pool) {
+    if (!pool) return '';
+    const bits = [];
+    for (let i = 0; i < (pool.proficiency || 0); i++) bits.push(dieSvg('yellow', 'Proficiency'));
+    for (let i = 0; i < (pool.ability || 0); i++) bits.push(dieSvg('green', 'Ability'));
+    for (let i = 0; i < (pool.boost || 0); i++) bits.push(dieSvg('boost', 'Boost'));
+    for (let i = 0; i < (pool.setback || 0); i++) bits.push(dieSvg('setback', 'Setback'));
+    return `<span class="char-hud-dice-mini">${bits.join('') || '<span class="muted">—</span>'}</span>`;
+  }
+
+  function openSkillRollForChar(ch, skillName) {
+    if (!ch || !skillName) return;
+    const pool = computeCharacterSkillPool(ch, skillName, getDefaultSkillCharacteristic(skillName, 'intellect'));
+    const charAbbr = (D.GENESYS_CHARACTERISTICS || []).find(c => c.key === pool.charKey)?.abbr || pool.charKey;
+    openGenesysDiceRollerModal({
+      title: `${ch.name} — ${skillName}`,
+      contextLabel: `${ch.name}: ${skillName}`,
+      noteHtml: `Pre-filled from <strong>${esc(ch.name)}</strong> (${esc(charAbbr)} ${pool.charVal} · ${esc(skillName)} ${pool.ranks}${pool.boost || pool.setback ? ' · includes sheet modifiers' : ''}). Adjust Difficulty, Boost, or Setback below before rolling.`,
+      initialDice: {
+        proficiency: pool.proficiency,
+        ability: pool.ability,
+        boost: pool.boost,
+        setback: pool.setback,
+        difficulty: 2
+      },
+      actorId: ch.rpgsCharId || null
+    });
+  }
+
+  function openWeaponRollForChar(ch, weapon) {
+    if (!ch || !weapon) return;
+    const pool = weapon.dicePool
+      ? {
+          proficiency: Number(weapon.dicePool.proficiency) || 0,
+          ability: Number(weapon.dicePool.ability) || 0,
+          boost: Number(weapon.dicePool.boost) || 0,
+          setback: Number(weapon.dicePool.setback) || 0
+        }
+      : computeCharacterSkillPool(ch, weapon.skillName || 'Ranged (Light)', getDefaultSkillCharacteristic(weapon.skillName || 'Ranged (Light)', 'agility'));
+    const details = [
+      weapon.skillName ? `Skill: <strong>${esc(weapon.skillName)}</strong>` : '',
+      weapon.damageTotal != null ? `Damage: <strong>${esc(weapon.damageTotal)}</strong>` : '',
+      weapon.critRating != null ? `Crit: <strong>${esc(weapon.critRating)}</strong>` : '',
+      weapon.range ? `Range: <strong>${esc(weapon.range)}</strong>` : '',
+      (weapon.qualities || []).length ? `Qualities: ${esc(weapon.qualities.join(', '))}` : ''
+    ].filter(Boolean).join(' · ');
+    openGenesysDiceRollerModal({
+      title: `${ch.name} — ${weapon.name}`,
+      contextLabel: `${ch.name}: ${weapon.name} Attack`,
+      noteHtml: details || `Attack roll for ${esc(weapon.name)}.`,
+      initialDice: {
+        proficiency: pool.proficiency,
+        ability: pool.ability,
+        boost: pool.boost,
+        setback: pool.setback,
+        difficulty: 2
+      },
+      actorId: ch.rpgsCharId || null
+    });
+  }
+
+  function openUseSkillModal(ch) {
+    if (!ch) return;
+    const charAbbrByKey = Object.fromEntries((D.GENESYS_CHARACTERISTICS || []).map(c => [c.key, c.abbr]));
+    let query = '';
+    let filterMode = 'all';
+
+    openModal({
+      title: `Use Skill — ${ch.name}`,
+      wide: true,
+      bodyHtml: `
+        <div class="flex-between wrap" style="gap:6px;">
+          <input type="text" id="us-search" class="form-input" placeholder="Search skills (e.g., Medicine, Leadership, Cool)..." style="flex:1;min-width:180px;padding:4px 8px;font-size:11px;" />
+          <div class="filter-seg">
+            <button type="button" class="filter-seg-btn active" data-us-filt="all">All</button>
+            <button type="button" class="filter-seg-btn" data-us-filt="trained">Trained</button>
+          </div>
+        </div>
+        <div id="us-list" class="char-hud-list" style="max-height:420px;overflow-y:auto;"></div>
+      `,
+      footerHtml: `<button type="button" class="btn" id="modal-cancel">Close</button>`,
+      onMount: body => {
+        el('modal-cancel').addEventListener('click', closeModal);
+        const listEl = body.querySelector('#us-list');
+        const renderList = () => {
+          const q = query.trim().toLowerCase();
+          const skills = buildMergedSkillsForChar(ch).filter(sk => {
+            if (filterMode === 'trained' && sk.ranks <= 0) return false;
+            if (q && !sk.name.toLowerCase().includes(q) && !sk.category.toLowerCase().includes(q)) return false;
+            return true;
+          }).sort((a, b) => (b.ranks > 0 ? 1 : 0) - (a.ranks > 0 ? 1 : 0) || a.name.localeCompare(b.name));
+          listEl.innerHTML = skills.length
+            ? skills.map(sk => `
+              <div class="char-hud-skill-row ${sk.ranks > 0 ? 'trained' : ''}">
+                <span style="min-width:0;"><strong>${esc(sk.name)}</strong> <span class="muted">(${esc(charAbbrByKey[sk.characteristic] || sk.characteristic)} · R${sk.ranks})</span></span>
+                <div class="flex-row" style="gap:6px;">
+                  ${renderMiniDiceIcons(sk.pool)}
+                  <button type="button" class="btn btn-xs btn-cyan" data-us-roll="${esc(sk.name)}">Roll</button>
+                </div>
+              </div>`).join('')
+            : '<div class="muted" style="font-size:10.5px;padding:8px 0;">No skills match your filter.</div>';
+          listEl.querySelectorAll('[data-us-roll]').forEach(btn => {
+            btn.addEventListener('click', () => openSkillRollForChar(ch, btn.dataset.usRoll));
+          });
+        };
+        const searchInp = body.querySelector('#us-search');
+        if (searchInp) {
+          searchInp.addEventListener('input', () => { query = searchInp.value; renderList(); });
+          setTimeout(() => searchInp.focus(), 40);
+        }
+        body.querySelectorAll('[data-us-filt]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            filterMode = btn.dataset.usFilt;
+            body.querySelectorAll('[data-us-filt]').forEach(b => b.classList.toggle('active', b.dataset.usFilt === filterMode));
+            renderList();
+          });
+        });
+        renderList();
+      }
+    });
+  }
+
+  function openRollCritModal(ch) {
+    if (!ch) return;
+    ensureCharacterData();
+    const activeCrits = (Array.isArray(ch.crits) ? ch.crits : []).filter(c => c && !c.healed);
+    const critCount = Math.max(activeCrits.length, Number(ch.criticalInjuries) || 0);
+    let extraBonus = 0;
+    let manualD100 = '';
+    let useRpgs = Boolean(isRpgsReady() ? (window.BELLUM_RPGS.getConfig().rollInRpgs !== false) : isRpgsRelayOnlyMode());
+    let rollOut = null; // { rawRoll, bonus, total, entry, source, messageId }
+
+    const renderBody = body => {
+      const totalBonus = critCount * 10 + extraBonus;
+      const sevPips = n => '◆'.repeat(Math.max(1, Math.min(4, Number(n) || 1)));
+      body.innerHTML = `
+        <div class="info-callout">
+          <span><strong>${esc(ch.name)}</strong> currently has <strong>${critCount}</strong> active Critical ${critCount === 1 ? 'Injury' : 'Injuries'} → automatic <strong>+${critCount * 10}</strong> modifier on d100 roll.</span>
+        </div>
+        <div class="form-grid">
+          <div class="form-field">
+            <label class="form-label" for="crit-extra-bonus">Extra Modifier (Vicious / Durable)</label>
+            <input type="number" id="crit-extra-bonus" class="form-input mono" value="${extraBonus}" placeholder="e.g., 10 or -10" />
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="crit-manual-d100">Optional Manual d100 (1–100)</label>
+            <input type="number" id="crit-manual-d100" class="form-input mono" min="1" max="100" value="${esc(manualD100)}" placeholder="Leave blank to roll" />
+          </div>
+        </div>
+        <div class="flex-between wrap" style="gap:6px;">
+          <span class="mono muted" style="font-size:10.5px;">Total Bonus: <strong>${totalBonus >= 0 ? `+${totalBonus}` : totalBonus}</strong></span>
+          <div class="flex-row" style="gap:6px;">
+            ${canUseRpgsAction() ? `
+              <label class="rpgs-roll-toggle ${useRpgs ? '' : 'off'}">
+                <input type="checkbox" id="crit-use-rpgs" ${useRpgs ? 'checked' : ''} style="margin:0;" />
+                <span>${isRpgsReady() ? 'Roll in RPGS' : 'Roll in RPGS (via GM)'}</span>
+              </label>` : ''}
+            <button type="button" class="btn btn-sm btn-danger" id="crit-roll-btn">Roll d100 Critical Injury</button>
+          </div>
+        </div>
+        ${rollOut ? `
+          <div class="crit-roll-preview">
+            <div class="flex-between wrap" style="gap:6px;">
+              <strong style="color:#FCA5A5;font-size:12.5px;">${esc(rollOut.entry.name)} <span style="color:#FDE68A;">(${sevPips(rollOut.entry.severity)})</span></strong>
+              <span class="mono" style="font-size:10.5px;">d100: <strong>${rollOut.rawRoll}</strong> ${rollOut.bonus >= 0 ? `+ ${rollOut.bonus}` : `− ${Math.abs(rollOut.bonus)}`} = <strong style="color:#FEF08A;">${rollOut.total}</strong>${rollOut.source === 'rpgsessions' ? ' <span class="rpgs-roll-origin-pill">RPGS</span>' : ''}</span>
+            </div>
+            <div style="font-size:10.8px;color:#FEE2E2;">${esc(rollOut.entry.effect)}</div>
+          </div>` : ''}
+      `;
+      const extraInp = body.querySelector('#crit-extra-bonus');
+      if (extraInp) extraInp.addEventListener('input', () => { extraBonus = Math.round(Number(extraInp.value) || 0); });
+      const manInp = body.querySelector('#crit-manual-d100');
+      if (manInp) manInp.addEventListener('input', () => { manualD100 = manInp.value; });
+      const useCb = body.querySelector('#crit-use-rpgs');
+      if (useCb) useCb.addEventListener('change', () => { useRpgs = useCb.checked; renderBody(body); });
+      const applyBtn = el('crit-apply-btn');
+      if (applyBtn) applyBtn.disabled = !rollOut;
+
+      const rollBtn = body.querySelector('#crit-roll-btn');
+      if (rollBtn) {
+        rollBtn.addEventListener('click', async () => {
+          extraBonus = Math.round(Number(body.querySelector('#crit-extra-bonus')?.value) || 0);
+          manualD100 = String(body.querySelector('#crit-manual-d100')?.value || '').trim();
+          const bonus = critCount * 10 + extraBonus;
+          let rawRoll = 0;
+          let total = 0;
+          let source = 'local';
+          let messageId = null;
+
+          if (manualD100 !== '') {
+            rawRoll = Math.max(1, Math.min(100, Math.round(Number(manualD100) || 1)));
+            total = Math.max(1, rawRoll + bonus);
+            source = 'manual';
+          } else if (useRpgs && canUseRpgsAction()) {
+            const orig = rollBtn.textContent;
+            rollBtn.disabled = true;
+            rollBtn.textContent = isRpgsReady() ? 'Rolling in RPGS...' : 'Rolling via GM...';
+            const res = await executeRpgsAction('numbered_roll', {
+              dice: ['d100'],
+              bonus,
+              description: `Critical Injury — ${ch.name} (${bonus >= 0 ? `+${bonus}` : bonus})`,
+              actorId: ch.rpgsCharId || null
+            });
+            rollBtn.disabled = false;
+            rollBtn.textContent = orig;
+            if (!res.ok) {
+              toast(res.error || 'RPG Sessions d100 roll failed — uncheck "Roll in RPGS" to roll locally.', 'warn');
+              return;
+            }
+            rawRoll = Number(res.rawRoll) || 1;
+            total = Math.max(1, Number(res.total) || (rawRoll + bonus));
+            source = 'rpgsessions';
+            messageId = res.messageId || null;
+          } else {
+            rawRoll = Math.floor(Math.random() * 100) + 1;
+            total = Math.max(1, rawRoll + bonus);
+          }
+          const entry = D.lookupCriticalInjury(total);
+          rollOut = { rawRoll, bonus, total, entry, source, messageId };
+          renderBody(body);
+        });
+      }
+    };
+
+    openModal({
+      title: `Roll Critical Injury — ${ch.name}`,
+      bodyHtml: '',
+      footerHtml: `
+        <button type="button" class="btn" id="modal-cancel">Cancel</button>
+        <button type="button" class="btn btn-danger" id="crit-apply-btn" disabled>Apply to ${esc(ch.name)}</button>
+      `,
+      onMount: body => {
+        el('modal-cancel').addEventListener('click', closeModal);
+        renderBody(body);
+        el('crit-apply-btn').addEventListener('click', async () => {
+          if (!rollOut) return;
+          const applyBtn = el('crit-apply-btn');
+          applyBtn.disabled = true;
+          const newCrit = {
+            id: `crit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: rollOut.entry.name,
+            d100: rollOut.total,
+            severity: rollOut.entry.severity,
+            healed: false,
+            description: rollOut.entry.effect,
+            critTableName: 'Genesys Core'
+          };
+          ch.crits = Array.isArray(ch.crits) ? ch.crits : [];
+          ch.crits.push(newCrit);
+          ch.criticalInjuries = Math.max(
+            ch.crits.filter(c => !c.healed).length,
+            (Number(ch.criticalInjuries) || 0) + 1
+          );
+          ch.rpgsCritNames = ch.crits.filter(c => !c.healed).map(c => c.name);
+          addLog(`CRITICAL INJURY (${ch.name}): Rolled ${rollOut.total} (d100 ${rollOut.rawRoll}${rollOut.bonus >= 0 ? `+${rollOut.bonus}` : rollOut.bonus}) — ${rollOut.entry.name} (${'◆'.repeat(rollOut.entry.severity)}): ${rollOut.entry.effect}`);
+          saveState();
+          renderAll();
+
+          if (ch.rpgsCharId && canUseRpgsAction()) {
+            const pRes = await executeRpgsAction('add_crit', {
+              characterId: ch.rpgsCharId,
+              crit: {
+                name: newCrit.name,
+                description: newCrit.description,
+                severity: newCrit.severity,
+                d100: newCrit.d100
+              }
+            });
+            if (pRes.ok) {
+              const createdId = pRes.data?.id || pRes.data?.item?.id || pRes.data?.data?.id;
+              if (createdId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(createdId))) {
+                newCrit.id = String(createdId);
+                saveState();
+              }
+              toast(`Applied "${newCrit.name}" to ${ch.name} & pushed to RPG Sessions!`, 'cyan');
+            } else if (!pRes.unavailable) {
+              toast(`Applied locally, but RPG Sessions crit push failed: ${pRes.error || 'Error'}`, 'warn');
+            }
+          } else {
+            toast(`Applied "${newCrit.name}" to ${ch.name}!`, 'warn');
+          }
+
+          if (canUseRpgsAction() && (!isRpgsReady() || window.BELLUM_RPGS.getConfig().autoPostChat !== false)) {
+            executeRpgsAction('post_chat', {
+              text: `🩸 **Critical Injury — ${ch.name}:** Rolled **${rollOut.total}** (d100 ${rollOut.rawRoll}${rollOut.bonus >= 0 ? ` + ${rollOut.bonus}` : ` − ${Math.abs(rollOut.bonus)}`}) → **${newCrit.name}** (${'◆'.repeat(newCrit.severity)})\n> ${newCrit.description}`
+            });
+          }
+          closeModal();
+        });
+      }
+    });
+  }
+
+  function adjustCharacterVital(ch, kind, delta) {
+    if (!ch) return;
+    if (!ch.rpgsVitals || typeof ch.rpgsVitals !== 'object') {
+      ch.rpgsVitals = { wounds: { cur: 0, max: 12 }, strain: { cur: 0, max: 12 } };
+    }
+    const slot = kind === 'strain' ? 'strain' : 'wounds';
+    const pair = ch.rpgsVitals[slot] || { cur: 0, max: 12 };
+    const nextCur = Math.max(0, Math.min(99, Math.round((Number(pair.cur) || 0) + delta)));
+    if (nextCur === pair.cur) return;
+    ch.rpgsVitals[slot] = { cur: nextCur, max: Math.max(1, Math.round(Number(pair.max) || 12)) };
+    saveState();
+    renderCharHudPanel();
+    schedulePushVitalsToRpgs(ch);
+  }
+
+  function renderCharHudPanel() {
+    const headerWrap = el('char-hud-header-content');
+    const bodyEl = el('char-hud-body');
+    if (!headerWrap || !bodyEl) return;
+    ensureCharacterData();
+
+    const { char: ch, role } = getSelectedHudCharacter();
+    const isCollapsed = Boolean(rightPanelCollapsed.charHud);
+    const arrow = isCollapsed ? '▶' : '▼';
+
+    if (!ch) {
+      headerWrap.innerHTML = `
+        <div class="char-hud-row1">
+          <div class="char-hud-identity">
+            <button type="button" class="btn btn-xs" id="btn-toggle-char-hud" aria-expanded="${!isCollapsed}" aria-controls="char-hud-body">${arrow}</button>
+            <h2 class="panel-title char-hud-name">My Character</h2>
+          </div>
+          <span class="muted" style="font-size:10px;">No characters yet</span>
+        </div>`;
+      bodyEl.innerHTML = `<div class="muted" style="font-size:10.5px;">Add a PC in the roster bar to track their sheet here.</div>`;
+      return;
+    }
+
+    const wCur = Math.max(0, Math.round(Number(ch.rpgsVitals?.wounds?.cur) || 0));
+    const wMax = Math.max(1, Math.round(Number(ch.rpgsVitals?.wounds?.max) || 12));
+    const sCur = Math.max(0, Math.round(Number(ch.rpgsVitals?.strain?.cur) || 0));
+    const sMax = Math.max(1, Math.round(Number(ch.rpgsVitals?.strain?.max) || 12));
+    const wPct = Math.min(100, Math.round((wCur / wMax) * 100));
+    const sPct = Math.min(100, Math.round((sCur / sMax) * 100));
+    const wZone = getVitalBarZoneClass(wCur, wMax);
+    const sZone = getVitalBarZoneClass(sCur, sMax);
+    const activeCrits = (Array.isArray(ch.crits) ? ch.crits : []).filter(cr => cr && !cr.healed);
+    const critBadgeCount = Math.max(activeCrits.length, Number(ch.criticalInjuries) || 0);
+    const charDefs = D.GENESYS_CHARACTERISTICS || [];
+    const charAbbrByKey = Object.fromEntries(charDefs.map(c => [c.key, c.abbr]));
+    const isNem = role === 'nemesis';
+    const relayBadge = isRpgsRelayOnlyMode() && ch.rpgsCharId
+      ? `<span class="char-hud-relay-pill" title="Rolls and Wounds/Strain updates relay through GM's RPG Sessions">RPGS Relay</span>`
+      : '';
+
+    headerWrap.innerHTML = `
+      <div class="char-hud-row1">
+        <div class="char-hud-identity">
+          <button type="button" class="btn btn-xs" id="btn-toggle-char-hud" aria-expanded="${!isCollapsed}" aria-controls="char-hud-body" title="Expand or collapse Character Sheet">${arrow}</button>
+          ${renderCharAvatarHtml(ch, isNem ? 'nemesis' : 'pc', 18)}
+          <h2 class="panel-title char-hud-name" title="${esc(ch.name)}">${esc(ch.name)}</h2>
+          ${isNem ? `<span class="nem-fleet-tag">NEM</span>` : ''}
+          ${critBadgeCount ? `<span class="nemesis-crit-pill" title="${critBadgeCount} active Critical ${critBadgeCount === 1 ? 'Injury' : 'Injuries'}">🩸${critBadgeCount}</span>` : ''}
+          ${relayBadge}
+        </div>
+        <div class="char-hud-quick-actions panel-header-controls">
+          <span class="char-hud-stat-pill soak" title="Soak Value">Soak ${ch.soak || 0}</span>
+          <span class="char-hud-stat-pill def" title="Defense (Ranged / Melee)">Def ${ch.rangedDefense || 0}/${ch.meleeDefense || 0}</span>
+          <button type="button" class="btn btn-xs btn-cyan" id="chud-use-skill" title="Pick a skill to roll for ${esc(ch.name)}">Use Skill</button>
+          <button type="button" class="btn btn-xs btn-danger" id="chud-roll-crit" title="Roll d100 Critical Injury (+10 per active crit)">Roll Crit</button>
+        </div>
+      </div>
+      <div class="char-hud-row2 panel-header-controls">
+        <div class="vital-bar-box ${wCur > wMax ? 'exceeded' : ''}">
+          <div class="vital-bar-head">
+            <span class="vital-bar-label">Wounds</span>
+            <div class="vital-bar-ctrl">
+              <button type="button" class="btn btn-xs vital-step-btn" id="chud-w-dec" aria-label="Decrease wounds">−</button>
+              <span class="vital-bar-val">${wCur}/${wMax}</span>
+              <button type="button" class="btn btn-xs vital-step-btn" id="chud-w-inc" aria-label="Increase wounds">+</button>
+            </div>
+          </div>
+          <div class="vital-bar-track"><div class="vital-bar-fill ${wZone}" style="width:${wPct}%;"></div></div>
+        </div>
+        <div class="vital-bar-box ${sCur > sMax ? 'exceeded' : ''}">
+          <div class="vital-bar-head">
+            <span class="vital-bar-label">Strain</span>
+            <div class="vital-bar-ctrl">
+              <button type="button" class="btn btn-xs vital-step-btn" id="chud-s-dec" aria-label="Decrease strain">−</button>
+              <span class="vital-bar-val">${sCur}/${sMax}</span>
+              <button type="button" class="btn btn-xs vital-step-btn" id="chud-s-inc" aria-label="Increase strain">+</button>
+            </div>
+          </div>
+          <div class="vital-bar-track"><div class="vital-bar-fill ${sZone}" style="width:${sPct}%;"></div></div>
+        </div>
+      </div>`;
+
+    headerWrap.querySelectorAll('.panel-header-controls').forEach(ctrl => {
+      ctrl.addEventListener('click', e => e.stopPropagation());
+    });
+    el('chud-use-skill')?.addEventListener('click', () => openUseSkillModal(ch));
+    el('chud-roll-crit')?.addEventListener('click', () => openRollCritModal(ch));
+    el('chud-w-dec')?.addEventListener('click', () => adjustCharacterVital(ch, 'wounds', -1));
+    el('chud-w-inc')?.addEventListener('click', () => adjustCharacterVital(ch, 'wounds', 1));
+    el('chud-s-dec')?.addEventListener('click', () => adjustCharacterVital(ch, 'strain', -1));
+    el('chud-s-inc')?.addEventListener('click', () => adjustCharacterVital(ch, 'strain', 1));
+
+    const selectOpts = [
+      `<optgroup label="Player Characters">${state.pcs.map(p => `<option value="pc:${esc(p.id)}" ${role === 'pc' && p.id === ch.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</optgroup>`
+    ];
+    if (isGM() && state.nemeses.length) {
+      selectOpts.push(`<optgroup label="Enemy Nemeses (GM)">${state.nemeses.map(n => `<option value="nemesis:${esc(n.id)}" ${role === 'nemesis' && n.id === ch.id ? 'selected' : ''}>${esc(n.name)}${n.hiddenFromPlayers ? ' (Hidden)' : ''}</option>`).join('')}</optgroup>`);
+    }
+    const metaSubtitle = [ch.species, ch.career, ch.specialization].filter(Boolean).join(' · ');
+
+    let tabHtml = '';
+    if (charHudTab === 'skills') {
+      const q = charHudSkillQuery.trim().toLowerCase();
+      const allSkills = buildMergedSkillsForChar(ch).filter(sk => {
+        if (charHudSkillFilter === 'trained' && sk.ranks <= 0) return false;
+        if (q && !sk.name.toLowerCase().includes(q) && !sk.category.toLowerCase().includes(q)) return false;
+        return true;
+      }).sort((a, b) => (b.ranks > 0 ? 1 : 0) - (a.ranks > 0 ? 1 : 0) || a.name.localeCompare(b.name));
+      tabHtml = `
+        <div class="flex-between wrap" style="gap:5px;">
+          <input type="text" id="chud-skill-search" class="form-input" value="${esc(charHudSkillQuery)}" placeholder="Filter skills..." style="flex:1;min-width:110px;padding:2px 6px;font-size:10px;" />
+          <div class="filter-seg">
+            <button type="button" class="filter-seg-btn ${charHudSkillFilter === 'trained' ? 'active' : ''}" data-chud-sf="trained">Trained</button>
+            <button type="button" class="filter-seg-btn ${charHudSkillFilter === 'all' ? 'active' : ''}" data-chud-sf="all">All</button>
+          </div>
+        </div>
+        <div class="char-hud-list">
+          ${allSkills.length ? allSkills.map(sk => `
+            <div class="char-hud-skill-row ${sk.ranks > 0 ? 'trained' : ''}">
+              <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>${esc(sk.name)}</strong> <span class="muted">(${esc(charAbbrByKey[sk.characteristic] || sk.characteristic)} · R${sk.ranks})</span></span>
+              <div class="flex-row" style="gap:5px;flex-shrink:0;">
+                ${renderMiniDiceIcons(sk.pool)}
+                <button type="button" class="btn btn-xs btn-cyan" style="padding:1px 6px;font-size:9.5px;" data-chud-roll-sk="${esc(sk.name)}">Roll</button>
+              </div>
+            </div>`).join('') : `<div class="muted" style="font-size:10px;">${charHudSkillFilter === 'trained' ? 'No trained skills yet — switch to All or sync from RPG Sessions.' : 'No matching skills.'}</div>`}
+        </div>`;
+    } else if (charHudTab === 'gear') {
+      const wList = Array.isArray(ch.weapons) ? ch.weapons : [];
+      const aList = Array.isArray(ch.armor) ? ch.armor : [];
+      const gList = Array.isArray(ch.equipment) ? ch.equipment : [];
+      tabHtml = `
+        <div class="char-hud-section-lbl">Weapons (${wList.length})</div>
+        <div class="char-hud-list">
+          ${wList.length ? wList.map((w, idx) => {
+            const wPool = w.dicePool || computeCharacterSkillPool(ch, w.skillName || 'Ranged (Light)', getDefaultSkillCharacteristic(w.skillName || 'Ranged (Light)', 'agility'));
+            return `
+              <div class="char-hud-weapon-card">
+                <div class="flex-between wrap" style="gap:5px;">
+                  <div><strong>${esc(w.name)}</strong> ${w.carryState ? `<span class="muted" style="font-size:9px;">(${esc(w.carryState)})</span>` : ''}</div>
+                  <div class="flex-row" style="gap:5px;">
+                    ${renderMiniDiceIcons(wPool)}
+                    <button type="button" class="btn btn-xs btn-gold" style="padding:1px 6px;font-size:9.5px;" data-chud-roll-wpn="${idx}">Attack</button>
+                  </div>
+                </div>
+                <div class="muted" style="font-size:9.3px;margin-top:2px;">
+                  ${[
+                    w.skillName ? esc(w.skillName) : '',
+                    w.damageTotal != null ? `Dmg ${esc(w.damageTotal)}` : '',
+                    w.critRating != null ? `Crit ${esc(w.critRating)}` : '',
+                    w.range ? esc(w.range) : '',
+                    (w.qualities || []).length ? esc(w.qualities.join(', ')) : ''
+                  ].filter(Boolean).join(' · ')}
+                </div>
+              </div>`;
+          }).join('') : '<div class="muted" style="font-size:10px;">No weapons listed.</div>'}
+        </div>
+        ${aList.length ? `
+          <div class="char-hud-section-lbl">Armor (${aList.length})</div>
+          <div class="char-hud-list">${aList.map(a => `
+            <div class="char-hud-gear-row flex-between">
+              <strong>${esc(a.name)}</strong>
+              <span class="muted mono" style="font-size:9.5px;">Soak ${a.soak || 0} · Def ${a.defense || 0}</span>
+            </div>`).join('')}</div>` : ''}
+        <div class="char-hud-section-lbl">Equipment (${gList.length})</div>
+        <div class="char-hud-list">
+          ${gList.length ? gList.map(g => `
+            <div class="char-hud-gear-row flex-between">
+              <span>${esc(g.name)}</span>
+              <span class="muted mono" style="font-size:9.5px;">${g.quantity > 1 ? `×${g.quantity}` : ''}${g.carryState ? ` ${esc(g.carryState)}` : ''}</span>
+            </div>`).join('') : '<div class="muted" style="font-size:10px;">No equipment listed.</div>'}
+        </div>`;
+    } else {
+      const mcDefs = D.MASS_COMBAT_TALENTS || {};
+      const mcNames = new Set(Object.values(mcDefs).map(d => normSkillKey(d.name)));
+      const tList = Array.isArray(ch.allTalents) ? [...ch.allTalents] : [];
+      const seenT = new Set(tList.map(t => normSkillKey(t.name)));
+      Object.entries(ch.talents || {}).forEach(([tid, rank]) => {
+        if (Number(rank) <= 0) return;
+        const def = mcDefs[tid];
+        if (def && !seenT.has(normSkillKey(def.name))) {
+          tList.push({ id: tid, name: def.name, ranked: Boolean(def.ranked), ranks: Number(rank), activationType: 'Mass Combat', summary: def.text, description: def.text });
+        }
+      });
+      tabHtml = `
+        <div class="char-hud-list">
+          ${tList.length ? tList.map(t => {
+            const isMc = mcNames.has(normSkillKey(t.name));
+            return `
+              <div class="char-hud-talent-card ${isMc ? 'mc-talent' : ''}">
+                <div class="flex-between wrap" style="gap:4px;">
+                  <strong>${esc(t.name)}${t.ranked && t.ranks > 1 ? ` (${t.ranks})` : ''}</strong>
+                  <span class="muted" style="font-size:9px;">${isMc ? '⚔ Mass Combat' : esc(t.activationType || '')}</span>
+                </div>
+                ${(t.summary || t.description) ? `<div class="muted" style="font-size:9.4px;margin-top:2px;line-height:1.25;">${esc(t.summary || t.description)}</div>` : ''}
+              </div>`;
+          }).join('') : '<div class="muted" style="font-size:10px;">No talents yet — sync from RPG Sessions or edit character.</div>'}
+        </div>`;
+    }
+
+    bodyEl.innerHTML = `
+      <div class="char-hud-toolbar">
+        <select id="chud-char-sel" class="form-select" aria-label="Select active character">${selectOpts.join('')}</select>
+        <button type="button" class="btn btn-xs" id="chud-edit-btn">Edit ${isNem ? 'Nemesis' : 'PC'}</button>
+        ${isGM() && isRpgsReady() && ch.rpgsCharId ? `<button type="button" class="btn btn-xs btn-cyan" id="chud-sync-btn" title="Refresh this character's sheet from RPG Sessions">Sync ↻</button>` : ''}
+      </div>
+      ${metaSubtitle ? `<div class="char-hud-meta">${esc(metaSubtitle)}</div>` : ''}
+      <div class="char-hud-chars-strip">
+        ${charDefs.map(c => `<div class="char-hud-char-tile" title="${esc(c.label)}"><span class="k">${esc(c.abbr)}</span><span class="v">${ch.characteristics?.[c.key] || 2}</span></div>`).join('')}
+      </div>
+      ${activeCrits.length ? `
+        <div class="char-hud-crit-list">
+          <div class="char-hud-section-lbl" style="color:#FCA5A5;">Active Critical Injuries (${activeCrits.length})</div>
+          ${activeCrits.map((cr, idx) => `
+            <div class="char-hud-crit-card">
+              <div class="flex-between wrap" style="gap:4px;">
+                <span><strong>${esc(cr.name)}</strong> <span style="color:#FDE68A;">${'◆'.repeat(Math.max(1, Math.min(4, Number(cr.severity) || 1)))}</span>${cr.d100 != null ? ` <span class="muted mono">(${cr.d100})</span>` : ''}</span>
+                <button type="button" class="btn btn-xs" style="padding:0 5px;font-size:9px;" data-chud-heal-crit="${idx}" title="Mark Critical Injury as healed">Heal</button>
+              </div>
+              ${cr.description ? `<div class="muted" style="font-size:9.2px;margin-top:2px;">${esc(cr.description)}</div>` : ''}
+            </div>`).join('')}
+        </div>` : ''}
+      <div class="char-hud-subtabs" role="tablist">
+        <button type="button" class="char-hud-subtab ${charHudTab === 'skills' ? 'active' : ''}" data-chud-tab="skills">Skills</button>
+        <button type="button" class="char-hud-subtab ${charHudTab === 'gear' ? 'active' : ''}" data-chud-tab="gear">Weapons &amp; Gear</button>
+        <button type="button" class="char-hud-subtab ${charHudTab === 'talents' ? 'active' : ''}" data-chud-tab="talents">Talents</button>
+      </div>
+      ${tabHtml}
+    `;
+
+    el('chud-char-sel')?.addEventListener('change', e => {
+      const [r, id] = String(e.target.value || '').split(':');
+      if (id) {
+        saveSelectedHudCharPref(r, id);
+        renderCharHudPanel();
+      }
+    });
+    el('chud-edit-btn')?.addEventListener('click', () => openCharacterEditorModal(role, ch.id));
+    el('chud-sync-btn')?.addEventListener('click', async () => {
+      const sb = el('chud-sync-btn');
+      if (!sb || !ch.rpgsCharId) return;
+      sb.disabled = true;
+      sb.textContent = '...';
+      const dRes = await window.BELLUM_RPGS.fetchCharacterDetail(ch.rpgsCharId);
+      if (dRes.ok && dRes.character) {
+        const mapped = window.BELLUM_RPGS.mapCharacterSheetToBellum(dRes.character, D.MASS_COMBAT_TALENTS);
+        if (mapped && applyMappedSheetToChar(ch, mapped)) {
+          saveState();
+          renderAll();
+          toast(`Synced ${ch.name} from RPG Sessions!`, 'cyan');
+        }
+      } else {
+        toast(dRes.error || `Could not sync ${ch.name}.`, 'warn');
+        sb.disabled = false;
+        sb.textContent = 'Sync ↻';
+      }
+    });
+    bodyEl.querySelectorAll('[data-chud-tab]').forEach(btn => {
+      btn.addEventListener('click', () => { charHudTab = btn.dataset.chudTab; renderCharHudPanel(); });
+    });
+    bodyEl.querySelectorAll('[data-chud-sf]').forEach(btn => {
+      btn.addEventListener('click', () => { charHudSkillFilter = btn.dataset.chudSf; renderCharHudPanel(); });
+    });
+    const skSearch = bodyEl.querySelector('#chud-skill-search');
+    if (skSearch) {
+      skSearch.addEventListener('input', () => {
+        charHudSkillQuery = skSearch.value;
+        const pos = skSearch.selectionStart;
+        renderCharHudPanel();
+        const nextInp = el('chud-skill-search');
+        if (nextInp) { nextInp.focus(); try { nextInp.setSelectionRange(pos, pos); } catch { /* ignore */ } }
+      });
+    }
+    bodyEl.querySelectorAll('[data-chud-roll-sk]').forEach(btn => {
+      btn.addEventListener('click', () => openSkillRollForChar(ch, btn.dataset.chudRollSk));
+    });
+    bodyEl.querySelectorAll('[data-chud-roll-wpn]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const w = (ch.weapons || [])[Number(btn.dataset.chudRollWpn)];
+        if (w) openWeaponRollForChar(ch, w);
+      });
+    });
+    bodyEl.querySelectorAll('[data-chud-heal-crit]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const targetCrit = activeCrits[Number(btn.dataset.chudHealCrit)];
+        if (!targetCrit) return;
+        targetCrit.healed = true;
+        const remActive = (ch.crits || []).filter(cr => cr && !cr.healed);
+        ch.criticalInjuries = remActive.length;
+        ch.rpgsCritNames = remActive.map(cr => cr.name);
+        addLog(`Healed Critical Injury "${targetCrit.name}" on ${ch.name}.`);
+        saveState();
+        renderAll();
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(targetCrit.id || ''));
+        if (ch.rpgsCharId && isUuid && canUseRpgsAction()) {
+          const hRes = await executeRpgsAction('heal_crit', { characterId: ch.rpgsCharId, critItemId: targetCrit.id, healed: true });
+          if (hRes.ok) toast(`Marked "${targetCrit.name}" healed in RPG Sessions.`, 'cyan');
+          else if (!hRes.unavailable) toast(`Healed locally; RPGS sync failed: ${hRes.error || 'Error'}`, 'warn');
+        }
+      });
+    });
+  }
+
   // ===== RENDER ALL =====
   function renderAll() {
     renderBanner();
@@ -12047,6 +13064,7 @@
     renderHexMap();
     applyMapSearchHighlights();
     renderPcRoster();
+    renderCharHudPanel();
     renderRegions();
     renderInitiativePanel();
     renderAbilitiesPanel();
@@ -12108,6 +13126,7 @@
     });
 
     const rightPanelMap = {
+      charHud: { panel: 'char-hud-panel', btn: 'btn-toggle-char-hud', header: 'char-hud-panel-header' },
       initiative: { panel: 'initiative-panel', btn: 'btn-toggle-initiative', header: 'initiative-panel-header' },
       activeFleets: { panel: 'active-fleets-panel', btn: 'btn-toggle-active-fleets', header: 'active-fleets-panel-header' },
       inactiveFleets: { panel: 'inactive-panel', btn: 'btn-toggle-inactive', header: 'inactive-panel-header' },
@@ -12131,7 +13150,8 @@
       const abPanel = el('abilities-panel');
       const leftStack = el('left-stack');
       const rightCol = el('right-column');
-      const openCount = Object.keys(rightPanelMap).filter(k => !rightPanelCollapsed[k]).length;
+      const openCount = ['initiative', 'activeFleets', 'inactiveFleets', 'abilities']
+        .filter(k => !rightPanelCollapsed[k]).length;
       const moveToLeft = openCount >= 3 && !rightPanelCollapsed.abilities;
       if (abPanel && leftStack && rightCol) {
         if (moveToLeft && abPanel.parentElement !== leftStack) {
@@ -12389,7 +13409,13 @@
         getStoryPoints: () => state.storyPoints,
         hasGmAuthority,
         onRemotePool: applyRpgsStoryPoints,
-        onStatusChange: () => { renderStoryPoints(); },
+        onStatusChange: () => {
+          renderStoryPoints();
+          renderCharHudPanel();
+          if (window.BELLUM_SYNC && hasGmAuthority()) {
+            window.BELLUM_SYNC.setRpgsRelayAvailable(window.BELLUM_RPGS.isConnected());
+          }
+        },
         onConnectedExtras: ({ isAuto }) => syncAllLinkedCharactersFromRpgs({ quiet: isAuto })
       });
     };
@@ -12398,14 +13424,22 @@
         getState: () => state,
         applyRemoteSlices,
         applyRemoteLiveResolution,
+        onRpgsRelayRequest: handleIncomingRpgsRelayRequest,
         onStatusChange: st => {
           const prevRole = sessionRole;
           sessionRole = st.sessionRole || 'gm';
           if (sessionRole === 'player') state.meta.mode = 'player';
+          if (st.connected && hasGmAuthority() && window.BELLUM_RPGS) {
+            window.BELLUM_SYNC.setRpgsRelayAvailable(window.BELLUM_RPGS.isConnected());
+          }
           updateSyncBannerUI(st);
           if (prevRole !== sessionRole) renderAll();
+          else renderCharHudPanel();
         },
-        onPresenceChange: () => updateSyncBannerUI()
+        onPresenceChange: () => {
+          updateSyncBannerUI();
+          renderCharHudPanel();
+        }
       }).then(res => {
         if (res && res.role) {
           const prev = sessionRole;

@@ -59,7 +59,9 @@ Allowlisted routes:
 - `POST /api/v1/game/<uuid>/messages`
 - `GET /api/v1/game/<uuid>/roster`
 - `GET /api/v1/game/<uuid>/character/<uuid>`
+- `PATCH /api/v1/characters/<uuid>` (update Wounds/Strain current values)
 - `POST /api/v1/characters/<uuid>/critical_injury`
+- `PATCH|DELETE /api/v1/characters/<uuid>/critical_injury/<uuid>` (heal or remove Critical Injuries)
 
 > **Note:** Leaving the Proxy URL **blank** points directly at `https://app.rpgsessions.com`, so if RPG Sessions adds browser CORS support later you can clear the Proxy URL field.
 

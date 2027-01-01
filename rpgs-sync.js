@@ -91,6 +91,7 @@
   let cachedGames = [];
   let cachedChannels = [];
   let cachedRoster = [];
+  let cachedActors = [];
   let errorMsg = '';
   let visibilityBound = false;
 
@@ -467,14 +468,75 @@
       }
     }
 
-    // Active (unhealed) critical injuries
+    // Active (unhealed) critical injuries + full crits list
     const rawCrits = Array.isArray(detail.crits) ? detail.crits : [];
-    const activeCrits = rawCrits.filter(c => !c?.healed);
+    const crits = rawCrits.map(cr => ({
+      id: cr?.id || null,
+      name: String(cr?.name || 'Critical Injury').trim(),
+      d100: cr?.d100 !== undefined && cr?.d100 !== null ? Number(cr.d100) : null,
+      severity: Math.max(1, Math.min(5, Math.round(Number(cr?.severity) || 1))),
+      healed: Boolean(cr?.healed),
+      description: String(cr?.description || '').trim(),
+      critTableName: String(cr?.critTableName || '').trim()
+    }));
+    const activeCrits = crits.filter(c => !c.healed);
+
+    // Full purchased talents list
+    const allTalents = rawTalents
+      .filter(t => t && t.purchased !== false && t.name)
+      .map(t => ({
+        id: t.id || null,
+        name: String(t.name || '').trim(),
+        ranked: Boolean(t.ranked),
+        ranks: Math.max(1, Math.round(Number(t.ranks) || 1)),
+        activationType: String(t.activationType || '').trim(),
+        summary: String(t.summary || '').trim(),
+        description: String(t.description || '').trim()
+      }));
+
+    // Weapons, Armor & Equipment
+    const weapons = (Array.isArray(detail.weapons) ? detail.weapons : []).map(w => ({
+      id: w?.id || null,
+      name: String(w?.name || 'Weapon').trim(),
+      skillName: String(w?.skillName || '').trim(),
+      range: String(w?.range || '').trim(),
+      damage: w?.damage ?? null,
+      damageTotal: w?.damageTotal ?? w?.damage ?? null,
+      critRating: w?.critRating ?? null,
+      carryState: String(w?.carryState || '').trim(),
+      dicePool: parseRpgsSkillDicePool(w?.dicePool),
+      qualities: Array.isArray(w?.qualities)
+        ? w.qualities.map(q => (typeof q === 'string' ? q : [q?.name, q?.ranks || q?.rating].filter(Boolean).join(' '))).filter(Boolean)
+        : []
+    }));
+
+    const armor = (Array.isArray(detail.armor) ? detail.armor : []).map(a => ({
+      id: a?.id || null,
+      name: String(a?.name || 'Armor').trim(),
+      defense: Number(a?.defense) || 0,
+      soak: Number(a?.soak) || 0,
+      encumbrance: Number(a?.encumbrance) || 0,
+      carryState: String(a?.carryState || '').trim()
+    }));
+
+    const equipment = (Array.isArray(detail.equipment) ? detail.equipment : []).map(eq => ({
+      id: eq?.id || null,
+      name: String(eq?.name || 'Item').trim(),
+      quantity: Math.max(1, Math.round(Number(eq?.quantity) || 1)),
+      encumbrance: Number(eq?.encumbrance) || 0,
+      carryState: String(eq?.carryState || '').trim()
+    }));
 
     return {
       rpgsCharId: sheetData.id || null,
       rpgsName: sheetData.name || '',
       portraitUrl: sheetData.image || '',
+      species: String(sheetData.species || '').trim(),
+      career: String(sheetData.career || '').trim(),
+      specialization: String(sheetData.specialization || '').trim(),
+      soak: Math.max(0, Math.round(Number(sheetData.soak) || 0)),
+      meleeDefense: Math.max(0, Math.round(Number(sheetData.meleeDefense) || 0)),
+      rangedDefense: Math.max(0, Math.round(Number(sheetData.rangedDefense) || 0)),
       wounds: {
         cur: sheetData.currentWounds ?? null,
         max: sheetData.woundThreshold ?? null
@@ -490,8 +552,13 @@
       leadershipRanks,
       medicineRanks,
       talents,
+      allTalents,
+      weapons,
+      armor,
+      equipment,
+      crits,
       criticalInjuries: activeCrits.length,
-      critNames: activeCrits.map(c => c?.name).filter(Boolean)
+      critNames: activeCrits.map(c => c.name).filter(Boolean)
     };
   }
 
@@ -587,6 +654,7 @@
       cachedGames: cachedGames.slice(),
       cachedChannels: cachedChannels.slice(),
       cachedRoster: cachedRoster.slice(),
+      cachedActors: cachedActors.slice(),
       error: errorMsg
     };
   }
@@ -715,8 +783,52 @@
     return { ok: true, me, games: cachedGames.slice(), rateLimit: { ...rateLimit }, warning: errorMsg };
   }
 
+  function canRollAsActor(actorId) {
+    if (!actorId) return false;
+    return cachedActors.some(a => a && a.actorId === actorId);
+  }
+
   // ===== #1 DICE ROLLING =====
-  async function submitDiceRoll({ counts = {}, manual = {}, description = '', channelId = undefined, genesysDiceDefs = null } = {}) {
+  async function previewAndSubmitRoll(rollPayload, allowFallbackWithoutActor = false) {
+    const gPath = `/api/v1/game/${encodeURIComponent(config.gameId)}`;
+    const prevRes = await apiRequest('POST', `${gPath}/rolls/preview`, rollPayload);
+    if (!prevRes.ok || !prevRes.data?.fingerprint) {
+      if (allowFallbackWithoutActor && rollPayload.actorId && (prevRes.status === 400 || prevRes.status === 403)) {
+        const retryPayload = { ...rollPayload };
+        delete retryPayload.actorId;
+        return previewAndSubmitRoll(retryPayload, false);
+      }
+      return { ok: false, status: prevRes.status, error: prevRes.error || 'Could not preview roll in RPG Sessions.' };
+    }
+
+    const subRes = await apiRequest('POST', `${gPath}/rolls`, {
+      operationId: generateUuid(),
+      fingerprint: prevRes.data.fingerprint,
+      roll: rollPayload
+    });
+    if (!subRes.ok) {
+      if (allowFallbackWithoutActor && rollPayload.actorId && (subRes.status === 400 || subRes.status === 403)) {
+        const retryPayload = { ...rollPayload };
+        delete retryPayload.actorId;
+        return previewAndSubmitRoll(retryPayload, false);
+      }
+      return { ok: false, status: subRes.status, error: subRes.error || 'Could not submit roll to RPG Sessions.' };
+    }
+    if (subRes.data?.kind !== 'rolled' || !subRes.data?.messageId) {
+      return { ok: false, error: 'RPG Sessions roll did not complete immediately.' };
+    }
+    const messageId = subRes.data.messageId;
+    const [msgRes, actRes] = await Promise.all([
+      apiRequest('GET', `${gPath}/rolls/${encodeURIComponent(messageId)}`),
+      apiRequest('GET', `${gPath}/rolls/${encodeURIComponent(messageId)}/actions`)
+    ]);
+    if (!msgRes.ok) {
+      return { ok: false, error: msgRes.error || 'Roll posted, but could not fetch result.' };
+    }
+    return { ok: true, messageId, msgData: msgRes.data, actData: actRes.ok ? actRes.data : null };
+  }
+
+  async function submitDiceRoll({ counts = {}, manual = {}, description = '', actorId = null, channelId = undefined, genesysDiceDefs = null } = {}) {
     if (!connected || !config.gameId) {
       return { ok: false, error: 'RPG Sessions is not connected.' };
     }
@@ -731,35 +843,52 @@
       description: String(description || '').slice(0, 1000)
     };
     if (effChan) rollPayload.channelId = effChan;
+    const attachActor = Boolean(actorId && (cachedActors.length === 0 || canRollAsActor(actorId)));
+    if (attachActor) rollPayload.actorId = actorId;
 
-    const gPath = `/api/v1/game/${encodeURIComponent(config.gameId)}`;
-    const prevRes = await apiRequest('POST', `${gPath}/rolls/preview`, rollPayload);
-    if (!prevRes.ok || !prevRes.data?.fingerprint) {
-      return { ok: false, error: prevRes.error || 'Could not preview roll in RPG Sessions.' };
-    }
+    const res = await previewAndSubmitRoll(rollPayload, attachActor);
+    if (!res.ok) return res;
+    const result = convertRpgsRollToResult(res.msgData, res.actData, counts, manual, genesysDiceDefs);
+    return { ok: true, messageId: res.messageId, result };
+  }
 
-    const subRes = await apiRequest('POST', `${gPath}/rolls`, {
-      operationId: generateUuid(),
-      fingerprint: prevRes.data.fingerprint,
-      roll: rollPayload
-    });
-    if (!subRes.ok) {
-      return { ok: false, error: subRes.error || 'Could not submit roll to RPG Sessions.' };
+  async function submitNumberedRoll({ dice = ['d100'], bonus = 0, description = '', actorId = null, channelId = undefined } = {}) {
+    if (!connected || !config.gameId) {
+      return { ok: false, error: 'RPG Sessions is not connected.' };
     }
-    if (subRes.data?.kind !== 'rolled' || !subRes.data?.messageId) {
-      return { ok: false, error: 'RPG Sessions roll did not complete immediately.' };
-    }
+    const cleanDice = Array.isArray(dice) && dice.length ? dice.map(String) : ['d100'];
+    const numBonus = Math.round(Number(bonus) || 0);
+    const effChan = channelId !== undefined ? String(channelId || '').trim() : config.channelId;
+    const rollPayload = {
+      kind: 'numbered',
+      dice: cleanDice,
+      bonus: numBonus,
+      description: String(description || '').slice(0, 1000)
+    };
+    if (effChan) rollPayload.channelId = effChan;
+    const attachActor = Boolean(actorId && (cachedActors.length === 0 || canRollAsActor(actorId)));
+    if (attachActor) rollPayload.actorId = actorId;
 
-    const messageId = subRes.data.messageId;
-    const [msgRes, actRes] = await Promise.all([
-      apiRequest('GET', `${gPath}/rolls/${encodeURIComponent(messageId)}`),
-      apiRequest('GET', `${gPath}/rolls/${encodeURIComponent(messageId)}/actions`)
-    ]);
-    if (!msgRes.ok) {
-      return { ok: false, error: msgRes.error || 'Roll posted, but could not fetch result.' };
+    const res = await previewAndSubmitRoll(rollPayload, attachActor);
+    if (!res.ok) return res;
+
+    const diceArr = Array.isArray(res.actData?.dice) ? res.actData.dice : [];
+    const faceSum = diceArr.reduce((sum, d) => sum + (Number.isFinite(Number(d?.currentFace)) ? Number(d.currentFace) : 0), 0);
+    const resultText = String(res.msgData?.roll?.resultText || '');
+    let rawRoll = 0;
+    if (diceArr.length > 0 && faceSum > 0) {
+      rawRoll = faceSum;
+    } else {
+      const m = resultText.match(/-?\d+/);
+      if (m) {
+        const parsedNum = Number(m[0]);
+        rawRoll = Number.isFinite(parsedNum) ? Math.max(1, parsedNum - numBonus) : 1;
+      } else {
+        rawRoll = 1;
+      }
     }
-    const result = convertRpgsRollToResult(msgRes.data, actRes.ok ? actRes.data : null, counts, manual, genesysDiceDefs);
-    return { ok: true, messageId, result };
+    const total = rawRoll + numBonus;
+    return { ok: true, messageId: res.messageId, rawRoll, bonus: numBonus, total, resultText, source: 'rpgsessions' };
   }
 
   async function rerollSingleDie({ messageId, dieIndex, counts = {}, manual = {}, genesysDiceDefs = null } = {}) {
@@ -797,15 +926,16 @@
   // ===== #2 CHANNELS & CHAT MESSAGES =====
   async function fetchChannels() {
     if (!connected || !config.gameId) {
-      return { ok: false, channels: [], error: 'RPG Sessions is not connected.' };
+      return { ok: false, channels: [], actors: [], error: 'RPG Sessions is not connected.' };
     }
     const res = await apiRequest('GET', `/api/v1/game/${encodeURIComponent(config.gameId)}/rolls/context`);
     if (!res.ok) {
-      return { ok: false, channels: cachedChannels.slice(), error: res.error };
+      return { ok: false, channels: cachedChannels.slice(), actors: cachedActors.slice(), error: res.error };
     }
     cachedChannels = Array.isArray(res.data?.channels) ? res.data.channels : [];
+    cachedActors = Array.isArray(res.data?.actors) ? res.data.actors : [];
     emitStatus();
-    return { ok: true, channels: cachedChannels.slice() };
+    return { ok: true, channels: cachedChannels.slice(), actors: cachedActors.slice() };
   }
 
   async function postChatMessage({ text, channelId = undefined, isPrivate = false } = {}) {
@@ -908,7 +1038,35 @@
     return { ok: true, character: res.data };
   }
 
-  async function addCriticalInjuryToCharacter(characterId, { name, description = '', severity = 1 } = {}) {
+  async function updateCharacterVitals(characterId, { currentWounds = undefined, currentStrain = undefined } = {}) {
+    if (!connected) {
+      return { ok: false, error: 'RPG Sessions is not connected.' };
+    }
+    if (!characterId) {
+      return { ok: false, error: 'Character is not linked to an RPG Sessions sheet.' };
+    }
+    const attributes = [];
+    if (currentWounds !== undefined && currentWounds !== null && Number.isFinite(Number(currentWounds))) {
+      attributes.push({ attribute: '[nds character attribute] wounds current', value: Math.max(0, Math.round(Number(currentWounds))) });
+    }
+    if (currentStrain !== undefined && currentStrain !== null && Number.isFinite(Number(currentStrain))) {
+      attributes.push({ attribute: '[nds character attribute] strain current', value: Math.max(0, Math.round(Number(currentStrain))) });
+    }
+    if (attributes.length === 0) {
+      return { ok: false, error: 'No vitals provided to update.' };
+    }
+    const res = await apiRequest(
+      'PATCH',
+      `/api/v1/characters/${encodeURIComponent(characterId)}`,
+      { attributes }
+    );
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: res.error || 'Failed to update character vitals on RPG Sessions.' };
+    }
+    return { ok: true, data: res.data };
+  }
+
+  async function addCriticalInjuryToCharacter(characterId, { name, description = '', severity = 1, d100 = undefined } = {}) {
     if (!connected) {
       return { ok: false, error: 'RPG Sessions is not connected.' };
     }
@@ -920,13 +1078,51 @@
       description: String(description || 'Inflicted during Mass Combat in Bellum Gloriosum.').trim(),
       severity: Math.max(1, Math.min(5, Math.round(Number(severity) || 1)))
     };
+    if (d100 !== undefined && d100 !== null && Number.isFinite(Number(d100))) {
+      custom.d100 = Math.max(1, Math.round(Number(d100)));
+    }
     const res = await apiRequest(
       'POST',
       `/api/v1/characters/${encodeURIComponent(characterId)}/critical_injury`,
       { custom }
     );
     if (!res.ok) {
-      return { ok: false, error: res.error || 'Failed to add Critical Injury on RPG Sessions.' };
+      return { ok: false, status: res.status, error: res.error || 'Failed to add Critical Injury on RPG Sessions.' };
+    }
+    return { ok: true, data: res.data };
+  }
+
+  async function updateCriticalInjuryOnCharacter(characterId, critItemId, { healed = true } = {}) {
+    if (!connected) {
+      return { ok: false, error: 'RPG Sessions is not connected.' };
+    }
+    if (!characterId || !critItemId) {
+      return { ok: false, error: 'Missing character or critical injury ID.' };
+    }
+    const res = await apiRequest(
+      'PATCH',
+      `/api/v1/characters/${encodeURIComponent(characterId)}/critical_injury/${encodeURIComponent(critItemId)}`,
+      { fields: { healed: Boolean(healed) } }
+    );
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: res.error || 'Failed to update Critical Injury on RPG Sessions.' };
+    }
+    return { ok: true, data: res.data };
+  }
+
+  async function deleteCriticalInjuryOnCharacter(characterId, critItemId) {
+    if (!connected) {
+      return { ok: false, error: 'RPG Sessions is not connected.' };
+    }
+    if (!characterId || !critItemId) {
+      return { ok: false, error: 'Missing character or critical injury ID.' };
+    }
+    const res = await apiRequest(
+      'DELETE',
+      `/api/v1/characters/${encodeURIComponent(characterId)}/critical_injury/${encodeURIComponent(critItemId)}`
+    );
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: res.error || 'Failed to remove Critical Injury on RPG Sessions.' };
     }
     return { ok: true, data: res.data };
   }
@@ -1102,6 +1298,7 @@
     syncing = false;
     throttled = false;
     pendingTarget = null;
+    cachedActors = [];
     errorMsg = '';
     if (clearAutoConnect) saveConfig({ autoConnect: false });
     emitStatus();
@@ -1269,10 +1466,15 @@
     fetchRoster,
     fetchCharacterDetail,
     submitDiceRoll,
+    submitNumberedRoll,
     rerollSingleDie,
+    canRollAsActor,
     postChatMessage,
     postChatChunks,
+    updateCharacterVitals,
     addCriticalInjuryToCharacter,
+    updateCriticalInjuryOnCharacter,
+    deleteCriticalInjuryOnCharacter,
     getStatus,
     getConfig,
     savePartialConfig,

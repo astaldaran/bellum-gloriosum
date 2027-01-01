@@ -19,7 +19,9 @@
  *     POST       /api/v1/game/<uuid>/messages
  *     GET        /api/v1/game/<uuid>/roster
  *     GET        /api/v1/game/<uuid>/character/<uuid>
+ *     PATCH      /api/v1/characters/<uuid>
  *     POST       /api/v1/characters/<uuid>/critical_injury
+ *     PATCH, DEL /api/v1/characters/<uuid>/critical_injury/<uuid>
  * - Exposes X-RateLimit-* and Retry-After headers so Bellum Gloriosum can
  *   auto-pace polling to match your RPG Sessions Patreon tier (incl. Adventurer).
  */
@@ -44,7 +46,9 @@ const UUID_ROLL_ACTIONS_RE = new RegExp(`^/api/v1/game/${UUID}/rolls/${UUID}/act
 const UUID_MESSAGES_RE = new RegExp(`^/api/v1/game/${UUID}/messages$`, 'i');
 const UUID_ROSTER_RE = new RegExp(`^/api/v1/game/${UUID}/roster$`, 'i');
 const UUID_CHARACTER_RE = new RegExp(`^/api/v1/game/${UUID}/character/${UUID}$`, 'i');
+const UUID_CHAR_PATCH_RE = new RegExp(`^/api/v1/characters/${UUID}$`, 'i');
 const UUID_CHAR_CRIT_RE = new RegExp(`^/api/v1/characters/${UUID}/critical_injury$`, 'i');
+const UUID_CHAR_CRIT_ITEM_RE = new RegExp(`^/api/v1/characters/${UUID}/critical_injury/${UUID}$`, 'i');
 
 function isAllowedRoute(method, pathname) {
   if (pathname === '/api/v1/me' && method === 'GET') return true;
@@ -58,14 +62,16 @@ function isAllowedRoute(method, pathname) {
   if (UUID_MESSAGES_RE.test(pathname) && method === 'POST') return true;
   if (UUID_ROSTER_RE.test(pathname) && method === 'GET') return true;
   if (UUID_CHARACTER_RE.test(pathname) && method === 'GET') return true;
+  if (UUID_CHAR_PATCH_RE.test(pathname) && method === 'PATCH') return true;
   if (UUID_CHAR_CRIT_RE.test(pathname) && method === 'POST') return true;
+  if (UUID_CHAR_CRIT_ITEM_RE.test(pathname) && (method === 'PATCH' || method === 'DELETE')) return true;
   return false;
 }
 
 function buildCorsHeaders(origin) {
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type',
     'Access-Control-Expose-Headers': 'X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After',
     'Access-Control-Max-Age': '86400',
@@ -116,7 +122,7 @@ export default {
       method: request.method,
       headers: upstreamHeaders
     };
-    if (request.method === 'POST') {
+    if (request.method === 'POST' || request.method === 'PATCH') {
       upstreamHeaders.set('Content-Type', 'application/json');
       fetchInit.body = await request.text();
     }
