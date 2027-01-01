@@ -12754,6 +12754,7 @@
   }
 
   function renderCharHudPanel() {
+    const panelEl = el('char-hud-panel');
     const headerWrap = el('char-hud-header-content');
     const bodyEl = el('char-hud-body');
     if (!headerWrap || !bodyEl) return;
@@ -12764,6 +12765,7 @@
     const arrow = isCollapsed ? '▶' : '▼';
 
     if (!ch) {
+      if (panelEl) panelEl.classList.remove('is-active-turn');
       headerWrap.innerHTML = `
         <div class="char-hud-row1">
           <div class="char-hud-identity">
@@ -12775,6 +12777,10 @@
       bodyEl.innerHTML = `<div class="muted" style="font-size:10.5px;">Add a PC in the roster bar to track their sheet here.</div>`;
       return;
     }
+
+    const initState = ensureInitiativeState();
+    const isMyTurn = Boolean(!initState.phaseReady && initState.activeId && initState.activeId === ch.id);
+    if (panelEl) panelEl.classList.toggle('is-active-turn', isMyTurn);
 
     const wCur = Math.max(0, Math.round(Number(ch.rpgsVitals?.wounds?.cur) || 0));
     const wMax = Math.max(1, Math.round(Number(ch.rpgsVitals?.wounds?.max) || 12));
@@ -12799,6 +12805,7 @@
           <button type="button" class="btn btn-xs" id="btn-toggle-char-hud" aria-expanded="${!isCollapsed}" aria-controls="char-hud-body" title="Expand or collapse Character Sheet">${arrow}</button>
           ${renderCharAvatarHtml(ch, isNem ? 'nemesis' : 'pc', 18)}
           <h2 class="panel-title char-hud-name" title="${esc(ch.name)}">${esc(ch.name)}</h2>
+          ${isMyTurn ? `<span class="char-hud-turn-badge" title="Active turn in Initiative (Round ${initState.round}/${initState.roundsPerPhase})">It is your turn</span>` : ''}
           ${isNem ? `<span class="nem-fleet-tag">NEM</span>` : ''}
           ${critBadgeCount ? `<span class="nemesis-crit-pill" title="${critBadgeCount} active Critical ${critBadgeCount === 1 ? 'Injury' : 'Injuries'}">🩸${critBadgeCount}</span>` : ''}
           ${relayBadge}
