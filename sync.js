@@ -214,16 +214,24 @@
   }
 
   function setRpgsRelayAvailable(flag) {
-    rpgsRelayAvailable = Boolean(flag);
+    const next = Boolean(flag);
+    const prev = rpgsRelayAvailable;
+    rpgsRelayAvailable = next;
+    const effective = Boolean(sessionRole === 'gm' && rpgsRelayAvailable);
+    const presenceChanged = Boolean(presenceMap[clientId] && presenceMap[clientId].rpgsRelay !== effective);
     if (presenceMap[clientId]) {
       presenceMap[clientId] = buildMyPresenceInfo();
     }
     if (transport === 'firebase' && fbPresenceRef && connected) {
-      fbPresenceRef.update({ rpgsRelay: Boolean(sessionRole === 'gm' && rpgsRelayAvailable), onlineAt: Date.now() }).catch(() => {});
-    } else if (transport === 'localtest' && bc) {
-      bc.postMessage({ type: 'presence_pong', clientId, info: { role: sessionRole, label: displayLabel, rpgsRelay: Boolean(sessionRole === 'gm' && rpgsRelayAvailable) } });
+      if (next !== prev || presenceChanged) {
+        fbPresenceRef.update({ rpgsRelay: effective, onlineAt: Date.now() }).catch(() => {});
+      }
+    } else if (transport === 'localtest' && bc && (next !== prev || presenceChanged)) {
+      bc.postMessage({ type: 'presence_pong', clientId, info: { role: sessionRole, label: displayLabel, rpgsRelay: effective } });
     }
-    emitPresence();
+    if (next !== prev && typeof callbacks.onPresenceChange === 'function') {
+      callbacks.onPresenceChange(getPresenceList());
+    }
   }
 
   function getStatus() {

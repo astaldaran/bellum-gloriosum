@@ -13429,9 +13429,6 @@
           const prevRole = sessionRole;
           sessionRole = st.sessionRole || 'gm';
           if (sessionRole === 'player') state.meta.mode = 'player';
-          if (st.connected && hasGmAuthority() && window.BELLUM_RPGS) {
-            window.BELLUM_SYNC.setRpgsRelayAvailable(window.BELLUM_RPGS.isConnected());
-          }
           updateSyncBannerUI(st);
           if (prevRole !== sessionRole) renderAll();
           else renderCharHudPanel();
