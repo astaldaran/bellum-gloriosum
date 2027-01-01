@@ -7097,6 +7097,7 @@
         <div class="info-callout" id="pt-preview"></div>
       `,
       footerHtml: `
+        ${mode === 'single' && pc ? `<button type="button" class="btn" id="pt-edit-pc-btn" style="margin-right:auto;">Edit PC</button>` : ''}
         <button type="button" class="btn" id="modal-cancel">Cancel</button>
         <button type="button" class="btn btn-cyan" id="pt-instant-btn">Move Instantly</button>
         <button type="button" class="btn btn-gold" id="pt-confirm-btn">${mode === 'single' ? `Move ${esc(pc.name)}` : `Move Entire Party (${movingPcs.length})`}</button>
@@ -7140,6 +7141,8 @@
         calc();
 
         el('modal-cancel').addEventListener('click', closeModal);
+        const editPcBtn = el('pt-edit-pc-btn');
+        if (editPcBtn && pc) editPcBtn.addEventListener('click', () => openCharacterEditorModal('pc', pc.id));
         el('pt-instant-btn').addEventListener('click', () => {
           const toId = destSel.value;
           if (mode === 'single') {
