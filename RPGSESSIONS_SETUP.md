@@ -81,10 +81,12 @@ Allowlisted routes:
      - *Auto-post Phase Summaries & Crisis Points to RPG Sessions chat* (ON)
      - *Auto-sync linked PC/Nemesis sheets on connect* (ON)
 4. To link characters (**#3**): click **`⚙`** on any PC or Nemesis → pick their sheet in **RPG Sessions Sheet Link** → click **Pull Stats ↻** → **Save Changes**.
+   - *For Player Character write-back (Wounds, Strain, Critical Injuries):* the player must enable **GM Control** in that character's RPG Sessions sheet settings so the GM's API token has permission to edit the sheet.
 
 ---
 
 ## Troubleshooting
+- **"Not found." / "No edit access (404)" when syncing Wounds, Strain, or Critical Injuries:** RPG Sessions returns `404` when the GM's API token does not have edit permission on that sheet. Ask the character owner to open their sheet in RPG Sessions → **Sheet Settings / Configuration** → enable **GM Control**.
 - **"Route or method not allowed by proxy (Update your Cloudflare Worker...)":** Your Worker is running the older Story-Points-only script. Paste the latest [`cloudflare-worker/rpgs-proxy.js`](cloudflare-worker/rpgs-proxy.js) in Cloudflare **Edit code** and click **Deploy**.
 - **"Blocked by browser CORS or unreachable proxy":** Confirm your Worker URL starts with `https://`, ends in `.workers.dev` (no trailing slash needed), and includes your exact site origin in `ALLOWED_ORIGINS` (e.g. `https://astaldaran.github.io`, without the repo path).
 - **401 / Invalid token:** Regenerate your `rpgs_live_...` token under your RPG Sessions profile and confirm there are no extra spaces.

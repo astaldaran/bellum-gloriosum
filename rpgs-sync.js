@@ -1038,6 +1038,13 @@
     return { ok: true, character: res.data };
   }
 
+  function formatCharEditError(res, fallback) {
+    if (res && res.status === 404) {
+      return 'No edit access (404) — ask the character owner to enable "GM Control" in this character\'s RPG Sessions sheet settings.';
+    }
+    return res?.error || fallback;
+  }
+
   async function updateCharacterVitals(characterId, { currentWounds = undefined, currentStrain = undefined } = {}) {
     if (!connected) {
       return { ok: false, error: 'RPG Sessions is not connected.' };
@@ -1061,7 +1068,7 @@
       { attributes }
     );
     if (!res.ok) {
-      return { ok: false, status: res.status, error: res.error || 'Failed to update character vitals on RPG Sessions.' };
+      return { ok: false, status: res.status, error: formatCharEditError(res, 'Failed to update character vitals on RPG Sessions.') };
     }
     return { ok: true, data: res.data };
   }
@@ -1087,7 +1094,7 @@
       { custom }
     );
     if (!res.ok) {
-      return { ok: false, status: res.status, error: res.error || 'Failed to add Critical Injury on RPG Sessions.' };
+      return { ok: false, status: res.status, error: formatCharEditError(res, 'Failed to add Critical Injury on RPG Sessions.') };
     }
     return { ok: true, data: res.data };
   }
@@ -1105,7 +1112,7 @@
       { fields: { healed: Boolean(healed) } }
     );
     if (!res.ok) {
-      return { ok: false, status: res.status, error: res.error || 'Failed to update Critical Injury on RPG Sessions.' };
+      return { ok: false, status: res.status, error: formatCharEditError(res, 'Failed to update Critical Injury on RPG Sessions.') };
     }
     return { ok: true, data: res.data };
   }
@@ -1122,7 +1129,7 @@
       `/api/v1/characters/${encodeURIComponent(characterId)}/critical_injury/${encodeURIComponent(critItemId)}`
     );
     if (!res.ok) {
-      return { ok: false, status: res.status, error: res.error || 'Failed to remove Critical Injury on RPG Sessions.' };
+      return { ok: false, status: res.status, error: formatCharEditError(res, 'Failed to remove Critical Injury on RPG Sessions.') };
     }
     return { ok: true, data: res.data };
   }
