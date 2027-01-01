@@ -37,7 +37,7 @@
   let inactiveFilter = '';
   let mapZoom = 1;
   let mapSearchQuery = '';
-  let dragPayload = null; // { type: 'fleet' | 'pc' | 'party', id: string }
+  let dragPayload = null; // { type: 'fleet' | 'pc' | 'nemesis' | 'party' | 'neuroglaive' | 'neuroglaive-move' | 'wormhole-gen', ... }
   let initDragCharId = null;
   let logActorFilter = 'all';
   // v2.0 Multiplayer & Live Phase Resolution Spectator state
@@ -3867,7 +3867,7 @@
         if (!dragPayload) return;
         e.preventDefault();
         if (e.dataTransfer) {
-          e.dataTransfer.dropEffect = dragPayload.type === 'neuroglaive' ? 'copy' : 'move';
+          e.dataTransfer.dropEffect = (dragPayload.type === 'neuroglaive' || dragPayload.type === 'wormhole-gen') ? 'copy' : 'move';
         }
         g.classList.add('drop-target');
       });
@@ -3933,6 +3933,8 @@
           toast(`Moved Neuroglaive token to ${sid}!`, 'cyan');
           saveState();
           renderAll();
+        } else if (payload.type === 'wormhole-gen') {
+          placeGeneratedWormhole(payload.owner || 'allied', payload.whType === 'beta' ? 'beta' : 'alpha', sid);
         }
       });
     });
@@ -6024,13 +6026,26 @@
           </div>`;
       } else if (r.id === 'R6') {
         const gw = state.generatedWormholes[c.faction] || { alpha: null, beta: null };
+        const whTip = (type, cur) => {
+          const sym = type === 'alpha' ? 'α' : 'β';
+          if (!c.unlocked) return 'Wormhole Generator (R6) is locked';
+          if (!canAffordSp) return 'No Player Story Point available';
+          return cur
+            ? `Currently on ${cur} — drag onto any map sector to move ${sym} wormhole (spends 1 Story Point), or click to pick from list`
+            : `Drag onto any map sector to place ${sym} wormhole (spends 1 Story Point), or click to pick from list`;
+        };
         extraControls = `
           <div class="ability-mech-row">
-            <button type="button" class="btn btn-xs ${ngCanPlace ? 'btn-cyan' : ''}" data-whgen-place="${c.faction}" data-whgen-type="alpha" ${ngCanPlace ? '' : 'disabled'} title="${!canAffordSp ? 'No Player Story Point available' : 'Spend 1 Story Point to place/move α wormhole'}">${gw.alpha ? `Move α (${gw.alpha})` : 'Place α Wormhole'}</button>
-            ${gw.alpha ? `<button type="button" class="btn btn-xs" style="padding:0 4px;font-size:8.5px;" data-whgen-clear="${c.faction}" data-whgen-type="alpha" title="Remove generated α wormhole">✕ α</button>` : ''}
-            <button type="button" class="btn btn-xs ${ngCanPlace ? 'btn-gold' : ''}" data-whgen-place="${c.faction}" data-whgen-type="beta" ${ngCanPlace ? '' : 'disabled'} title="${!canAffordSp ? 'No Player Story Point available' : 'Spend 1 Story Point to place/move β wormhole'}">${gw.beta ? `Move β (${gw.beta})` : 'Place β Wormhole'}</button>
-            ${gw.beta ? `<button type="button" class="btn btn-xs" style="padding:0 4px;font-size:8.5px;" data-whgen-clear="${c.faction}" data-whgen-type="beta" title="Remove generated β wormhole">✕ β</button>` : ''}
-          </div>`;
+            <div class="whgen-drag-pill alpha ${ngCanPlace ? '' : 'disabled'}" draggable="${ngCanPlace ? 'true' : 'false'}" data-drag-whgen="${c.faction}" data-drag-whgen-type="alpha" data-whgen-place="${c.faction}" data-whgen-type="alpha" title="${esc(whTip('alpha', gw.alpha))}">
+              <span>★ α Alpha</span>${gw.alpha ? `<span class="whgen-loc-tag">${esc(gw.alpha)}</span>` : ''}
+            </div>
+            ${gw.alpha ? `<button type="button" class="btn btn-xs" style="padding:0 4px;font-size:8.5px;" data-whgen-clear="${c.faction}" data-whgen-type="alpha" title="Remove generated α wormhole from ${esc(gw.alpha)}">✕ α</button>` : ''}
+            <div class="whgen-drag-pill beta ${ngCanPlace ? '' : 'disabled'}" draggable="${ngCanPlace ? 'true' : 'false'}" data-drag-whgen="${c.faction}" data-drag-whgen-type="beta" data-whgen-place="${c.faction}" data-whgen-type="beta" title="${esc(whTip('beta', gw.beta))}">
+              <span>★ β Beta</span>${gw.beta ? `<span class="whgen-loc-tag">${esc(gw.beta)}</span>` : ''}
+            </div>
+            ${gw.beta ? `<button type="button" class="btn btn-xs" style="padding:0 4px;font-size:8.5px;" data-whgen-clear="${c.faction}" data-whgen-type="beta" title="Remove generated β wormhole from ${esc(gw.beta)}">✕ β</button>` : ''}
+          </div>
+          ${ngCanPlace ? `<div class="muted" style="font-size:8.6px;margin-top:2px;">Drag a wormhole pill onto any sector on the map (or click to pick).</div>` : ''}`;
       }
 
       const gmOverrideRow = (isGM() && r.id !== 'R7') ? `
@@ -6201,7 +6216,30 @@
       btn.addEventListener('click', () => openNeuroglaiveSkullduggeryModal(btn.dataset.ngSkull));
     });
     grid.querySelectorAll('[data-whgen-place]').forEach(btn => {
-      btn.addEventListener('click', () => openPlaceWormholeModal(btn.dataset.whgenPlace, btn.dataset.whgenType));
+      btn.addEventListener('click', () => {
+        if (btn.classList.contains('disabled')) return;
+        openPlaceWormholeModal(btn.dataset.whgenPlace, btn.dataset.whgenType);
+      });
+    });
+    grid.querySelectorAll('[data-drag-whgen]').forEach(pill => {
+      if (pill.getAttribute('draggable') !== 'true') return;
+      pill.addEventListener('dragstart', e => {
+        dragPayload = {
+          type: 'wormhole-gen',
+          owner: pill.dataset.dragWhgen,
+          whType: pill.dataset.dragWhgenType
+        };
+        pill.classList.add('dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'copyMove';
+          e.dataTransfer.setData('text/plain', `whgen:${pill.dataset.dragWhgen}:${pill.dataset.dragWhgenType}`);
+        }
+      });
+      pill.addEventListener('dragend', () => {
+        dragPayload = null;
+        pill.classList.remove('dragging');
+        document.querySelectorAll('.drop-target').forEach(x => x.classList.remove('drop-target'));
+      });
     });
     grid.querySelectorAll('[data-whgen-clear]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -10678,6 +10716,32 @@
     });
   }
 
+  function placeGeneratedWormhole(ownerFaction, whType, sid) {
+    ensureAbilityState();
+    const owner = ownerFaction === 'mahact' ? 'mahact' : 'allied';
+    const type = whType === 'beta' ? 'beta' : 'alpha';
+    if (!isRegionUnlockedBy('R6', owner)) {
+      toast('Wormhole Generator (R6) is locked.', 'warn');
+      return false;
+    }
+    if (!sid || !getSector(sid)) return false;
+    const facLabel = D.FACTIONS[owner]?.short || owner;
+    const sym = type === 'alpha' ? 'α ALPHA' : 'β BETA';
+    const current = state.generatedWormholes[owner]?.[type] || null;
+    if (current === sid) {
+      toast(`Generated ${sym} wormhole is already on ${sid}.`, 'cyan');
+      return false;
+    }
+    if (!spendStoryPoint(owner, 'Wormhole Generator (R6)')) return false;
+    state.generatedWormholes[owner][type] = sid;
+    state.abilityUses[`R6:${owner}`] = Number(state.abilityUses[`R6:${owner}`] || 0) + 1;
+    addLog(`WORMHOLE GENERATOR (R6, ${facLabel}): ${current ? `Moved ${sym} from ${current} to ${sid}` : `Placed ${sym} on ${sid}`}.`);
+    toast(`Generated ${sym} ${current ? 'moved' : 'placed'} on ${sid}!`, 'gold');
+    saveState();
+    renderAll();
+    return true;
+  }
+
   function openPlaceWormholeModal(ownerFaction, whType) {
     ensureAbilityState();
     const facLabel = D.FACTIONS[ownerFaction]?.short || ownerFaction;
@@ -10703,15 +10767,10 @@
       onMount: () => {
         el('modal-cancel').addEventListener('click', closeModal);
         el('whgen-confirm').addEventListener('click', () => {
-          if (!spendStoryPoint(ownerFaction, 'Wormhole Generator (R6)')) return;
           const sid = el('whgen-sector-sel').value;
-          state.generatedWormholes[ownerFaction][whType] = sid;
-          state.abilityUses[`R6:${ownerFaction}`] = Number(state.abilityUses[`R6:${ownerFaction}`] || 0) + 1;
-          addLog(`WORMHOLE GENERATOR (R6, ${facLabel}): ${current ? `Moved ${sym} from ${current} to ${sid}` : `Placed ${sym} on ${sid}`}.`);
-          toast(`Generated ${sym} ${current ? 'moved' : 'placed'} on ${sid}!`, 'gold');
-          saveState();
-          closeModal();
-          renderAll();
+          if (placeGeneratedWormhole(ownerFaction, whType, sid)) {
+            closeModal();
+          }
         });
       }
     });

@@ -3170,6 +3170,56 @@ body {
   opacity: 0.45;
 }
 
+.whgen-drag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  cursor: grab;
+  user-select: none;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
+}
+.whgen-drag-pill.alpha {
+  background: rgba(30, 27, 75, 0.88);
+  border: 1.5px dashed #38BDF8;
+  color: #7DD3FC;
+}
+.whgen-drag-pill.beta {
+  background: rgba(76, 29, 149, 0.82);
+  border: 1.5px dashed #F472B6;
+  color: #FBCFE8;
+}
+.whgen-drag-pill:not(.disabled):hover {
+  transform: translateY(-1px);
+}
+.whgen-drag-pill.alpha:not(.disabled):hover {
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.5);
+}
+.whgen-drag-pill.beta:not(.disabled):hover {
+  box-shadow: 0 0 10px rgba(244, 114, 182, 0.5);
+}
+.whgen-drag-pill:active { cursor: grabbing; }
+.whgen-drag-pill.disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.whgen-drag-pill.dragging {
+  opacity: 0.45;
+}
+.whgen-loc-tag {
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 8.5px;
+  background: rgba(9, 14, 26, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #F8FAFC;
+}
+
 .ability-override-row {
   display: flex;
   flex-wrap: wrap;
